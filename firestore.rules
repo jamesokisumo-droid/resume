@@ -1,0 +1,301 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable hardened primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSupportedLang(code) {
+      return code in ['en', 'es', 'fr'];
+    }
+
+    // --- Element-level validators for bounded arrays ---
+    function isValidSkillItem(item) {
+      return item is map
+        && item.keys().hasAll(['name', 'category', 'yearsMentioned'])
+        && item.keys().hasOnly(['name', 'category', 'yearsMentioned'])
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 80
+        && item.category in ['Technical', 'Tools', 'Domain', 'Languages', 'Soft Skills']
+        && item.yearsMentioned is number && item.yearsMentioned >= 0 && item.yearsMentioned <= 50;
+    }
+
+    function isValidExperienceItem(item) {
+      return item is map
+        && item.keys().hasAll([
+          'company', 'role', 'location', 'startDate', 'endDate',
+          'isCurrent', 'durationMonths', 'highlights'
+        ])
+        && item.keys().hasOnly([
+          'company', 'role', 'location', 'startDate', 'endDate',
+          'isCurrent', 'durationMonths', 'highlights'
+        ])
+        && item.company is string && item.company.size() <= 140
+        && item.role is string && item.role.size() <= 140
+        && item.location is string && item.location.size() <= 120
+        && item.startDate is string && item.startDate.size() <= 40
+        && item.endDate is string && item.endDate.size() <= 40
+        && item.isCurrent is bool
+        && item.durationMonths is number && item.durationMonths >= 0 && item.durationMonths <= 840
+        && item.highlights is list && item.highlights.size() <= 8
+        && (item.highlights.size() == 0 || (item.highlights[0] is string && item.highlights[0].size() <= 400));
+    }
+
+    function isValidEducationItem(item) {
+      return item is map
+        && item.keys().hasAll(['institution', 'degree', 'field', 'graduationDate'])
+        && item.keys().hasOnly(['institution', 'degree', 'field', 'graduationDate'])
+        && item.institution is string && item.institution.size() <= 160
+        && item.degree is string && item.degree.size() <= 140
+        && item.field is string && item.field.size() <= 140
+        && item.graduationDate is string && item.graduationDate.size() <= 40;
+    }
+
+    function isValidResumeLists(data) {
+      return data.links is list && data.links.size() <= 5
+        && (data.links.size() == 0 || (data.links[0] is string && data.links[0].size() <= 300))
+        && isValidContentLists(data);
+    }
+
+    function isValidContentLists(data) {
+      return data.skills is list && data.skills.size() <= 40
+        && (data.skills.size() == 0 || isValidSkillItem(data.skills[0]))
+        && data.skillNames is list && data.skillNames.size() <= 40
+        && (data.skillNames.size() == 0 || (data.skillNames[0] is string && data.skillNames[0].size() >= 1 && data.skillNames[0].size() <= 80))
+        && data.experience is list && data.experience.size() <= 20
+        && (data.experience.size() == 0 || isValidExperienceItem(data.experience[0]))
+        && data.education is list && data.education.size() <= 10
+        && (data.education.size() == 0 || isValidEducationItem(data.education[0]))
+        && data.certifications is list && data.certifications.size() <= 15
+        && (data.certifications.size() == 0 || (data.certifications[0] is string && data.certifications[0].size() <= 160))
+        && data.spokenLanguages is list && data.spokenLanguages.size() <= 10
+        && (data.spokenLanguages.size() == 0 || (data.spokenLanguages[0] is string && data.spokenLanguages[0].size() <= 60));
+    }
+
+    // --- Resume validation blueprint (synced with firebase-blueprint.json) ---
+    function hasResumeKeys(data) {
+      let required = [
+        'ownerId', 'sourceFileName', 'sourceMimeType', 'sourceFileSize',
+        'fullName', 'headline', 'email', 'phone', 'location', 'links',
+        'summary', 'totalYearsExperience', 'seniorityLevel',
+        'skills', 'skillNames', 'experience', 'education',
+        'certifications', 'spokenLanguages', 'reviewStage', 'notes',
+        'createdAt', 'updatedAt'
+      ];
+      let allowed = [
+        'ownerId', 'sourceFileName', 'sourceMimeType', 'sourceFileSize',
+        'fullName', 'headline', 'email', 'phone', 'location', 'links',
+        'summary', 'totalYearsExperience', 'seniorityLevel',
+        'skills', 'skillNames', 'experience', 'education',
+        'certifications', 'spokenLanguages', 'reviewStage', 'notes',
+        'sourceLanguage', 'contentLanguage',
+        'createdAt', 'updatedAt'
+      ];
+      return data.keys().hasAll(required) && data.keys().hasOnly(allowed);
+    }
+
+    function isValidResumeScalars(data) {
+      return isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.sourceFileName is string && data.sourceFileName.size() >= 1 && data.sourceFileName.size() <= 200
+        && data.sourceMimeType is string && data.sourceMimeType.size() >= 1 && data.sourceMimeType.size() <= 120
+        && data.sourceFileSize is number && data.sourceFileSize >= 0 && data.sourceFileSize <= 10485760
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.headline is string && data.headline.size() <= 200
+        && data.email is string && data.email.size() <= 200
+        && data.phone is string && data.phone.size() <= 60
+        && data.location is string && data.location.size() <= 160
+        && data.summary is string && data.summary.size() <= 2000
+        && data.totalYearsExperience is number && data.totalYearsExperience >= 0 && data.totalYearsExperience <= 70
+        && data.seniorityLevel in ['Intern', 'Junior', 'Mid-Level', 'Senior', 'Lead', 'Executive', 'Unspecified']
+        && data.reviewStage in ['new', 'reviewed', 'shortlisted', 'archived']
+        && data.notes is string && data.notes.size() <= 4000
+        && (!('sourceLanguage' in data) || data.sourceLanguage in ['en', 'es', 'fr', 'other'])
+        && (!('contentLanguage' in data) || data.contentLanguage in ['en', 'es', 'fr', 'other'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResume(data) {
+      return hasResumeKeys(data)
+        && isValidResumeScalars(data)
+        && isValidResumeLists(data);
+    }
+
+    function immutableResumeFieldsUnchanged() {
+      return incoming().ownerId == existing().ownerId
+        && incoming().sourceFileName == existing().sourceFileName
+        && incoming().sourceMimeType == existing().sourceMimeType
+        && incoming().sourceFileSize == existing().sourceFileSize
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    // --- ResumeTranslation validation blueprint ---
+    function isValidTranslation(data, langCode) {
+      let keys = [
+        'language', 'ownerId', 'headline', 'location', 'summary',
+        'skills', 'skillNames', 'experience', 'education',
+        'certifications', 'spokenLanguages', 'updatedAt'
+      ];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isSupportedLang(langCode)
+        && data.language == langCode
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.headline is string && data.headline.size() <= 200
+        && data.location is string && data.location.size() <= 160
+        && data.summary is string && data.summary.size() <= 2000
+        && isValidContentLists(data)
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /resumes/{resumeId} ---
+    match /resumes/{resumeId} {
+      // Single-document read: owner-only PII isolation + ID validation
+      allow get: if isSignedIn()
+        && isValidId(resumeId)
+        && existing().ownerId == request.auth.uid;
+
+      // List query: rule-enforced owner filter (no isValidId on list)
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      // Create: verified user, valid ID, strict blueprint, exact server timestamps
+      allow create: if isVerifiedUser()
+        && isValidId(resumeId)
+        && isValidResume(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Update: starts with validation blueprint, action-based allowlists, immutable provenance
+      allow update: if isVerifiedUser()
+        && isValidId(resumeId)
+        && isValidResume(incoming())
+        && existing().ownerId == request.auth.uid
+        && immutableResumeFieldsUnchanged()
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update review stage
+          incoming().diff(existing()).affectedKeys().hasOnly(['reviewStage', 'updatedAt'])
+          // Action 2: Update private reviewer notes
+          || incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+          // Action 3: Edit parsed resume profile fields
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'headline', 'email', 'phone', 'location', 'links',
+            'summary', 'totalYearsExperience', 'seniorityLevel',
+            'skills', 'skillNames', 'experience', 'education',
+            'certifications', 'spokenLanguages', 'updatedAt'
+          ])
+        );
+
+      // Delete: verified owner + valid ID
+      allow delete: if isVerifiedUser()
+        && isValidId(resumeId)
+        && existing().ownerId == request.auth.uid;
+
+      // --- Subcollection: /resumes/{resumeId}/translations/{langCode} ---
+      match /translations/{langCode} {
+        function isParentOwner() {
+          return exists(/databases/$(database)/documents/resumes/$(resumeId))
+            && get(/databases/$(database)/documents/resumes/$(resumeId)).data.ownerId == request.auth.uid;
+        }
+
+        allow get: if isSignedIn()
+          && isValidId(resumeId)
+          && isSupportedLang(langCode)
+          && isParentOwner();
+
+        allow list: if isSignedIn()
+          && isValidId(resumeId)
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+
+        allow create: if isVerifiedUser()
+          && isValidId(resumeId)
+          && isSupportedLang(langCode)
+          && isValidTranslation(incoming(), langCode)
+          && incoming().updatedAt == request.time
+          && isParentOwner();
+
+        allow update: if isVerifiedUser()
+          && isValidId(resumeId)
+          && isSupportedLang(langCode)
+          && isValidTranslation(incoming(), langCode)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().language == existing().language
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'headline', 'location', 'summary', 'skills', 'skillNames',
+            'experience', 'education', 'certifications', 'spokenLanguages', 'updatedAt'
+          ])
+          && isParentOwner();
+
+        allow delete: if isVerifiedUser()
+          && isValidId(resumeId)
+          && isSupportedLang(langCode)
+          && existing().ownerId == request.auth.uid
+          && isParentOwner();
+      }
+    }
+
+    // --- Collection: /auditLogs/{logId} (append-only governance log) ---
+    function isValidAuditLog(data) {
+      let keys = ['ownerId', 'actor', 'action', 'target', 'channel', 'detail', 'createdAt'];
+      return data.keys().hasAll(keys)
+        && data.keys().hasOnly(keys)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 200
+        && data.action in [
+          'parse', 'readiness_check', 'duplicate_skip', 'duplicate_update',
+          'translate', 'edit', 'stage_change', 'export', 'delete',
+          'model_train', 'compliance_update'
+        ]
+        && data.target is string && data.target.size() <= 200
+        && data.channel in ['upload', 'email', 'extension', 'api']
+        && data.detail is string && data.detail.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn()
+        && isValidId(logId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,1405 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, reload, sendEmailVerification, signOut, type User } from 'firebase/auth';
+import { AlertCircle, ChevronRight, Download, Loader2, Menu, Upload, X } from 'lucide-react';
+import { DashboardView } from './components/DashboardView';
+import { LoginPage } from './components/LoginPage';
+import { ModelTrainingView } from './components/ModelTrainingView';
+import { ResumeDetailView } from './components/ResumeDetailView';
+import { ResumesTableView } from './components/ResumesTableView';
+import { Sidebar, type NavTab } from './components/Sidebar';
+import { SkillsIndexView } from './components/SkillsIndexView';
+import { StandardsView } from './components/StandardsView';
+import { UploadView } from './components/UploadView';
+import {
+  checkResumeText,
+  getModelStatus,
+  parseResumeFile,
+  parseResumeText,
+  translateResume,
+} from './lib/api';
+import {
+  appendCloudAuditLog,
+  findDuplicateResume,
+  loadCloudAuditLogs,
+  loadLocalAuditLogs,
+  loadPipelineSettings,
+  mergeAuditLogs,
+  saveLocalAuditLogs,
+  savePipelineSettings,
+} from './lib/auditLog';
+import { downloadResumeJson, downloadResumesCsv } from './lib/export';
+import { auth } from './lib/firebase';
+import {
+  clearResumeTranslations,
+  createResume,
+  deleteResume,
+  loadResumeTranslations,
+  saveResumeTranslation,
+  subscribeUserResumes,
+  updateResumeNotes,
+  updateResumeProfile,
+  updateResumeStage,
+} from './lib/resumesStore';
+import { RESUME_LIMITS } from './lib/validation';
+import type {
+  AuditAction,
+  AuditLogEntry,
+  DocumentReadinessReport,
+  IngestionChannel,
+  PipelineSettings,
+} from './types/pipeline';
+import { PARSE_MODE_LABELS } from './types/pipeline';
+import type {
+  DetectedLanguage,
+  ParseApiResponse,
+  ParseOptions,
+  ParsedResumeData,
+  ResumeRecord,
+  ResumeSource,
+  ResumeTranslation,
+  ReviewStage,
+  SupportedLanguage,
+  UploadQueueItem,
+} from './types/resume';
+import { LANGUAGE_LABELS, REVIEW_STAGE_LABELS } from './types/resume';
+import type {
+  ModelStatusResponse,
+  TrainedModelReport,
+  TrainingRunHistoryItem,
+} from './types/model';
+
+function makeClientId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+      : Math.random().toString(36).slice(2, 12);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+type TranslationMap = Partial<Record<SupportedLanguage, ResumeTranslation>>;
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [guestMode, setGuestMode] = useState(false);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [verifyingBusy, setVerifyingBusy] = useState(false);
+  const [verificationSent, setVerificationSent] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+
+  const [savedResumes, setSavedResumes] = useState<ResumeRecord[]>([]);
+  const [localDrafts, setLocalDrafts] = useState<ResumeRecord[]>([]);
+  const [loadingResumes, setLoadingResumes] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [selectedResumeId, setSelectedResumeId] = useState<string | null>(null);
+  const [skillFilter, setSkillFilter] = useState<string | null>(null);
+  const [stageFilterRequest, setStageFilterRequest] = useState<'all' | ReviewStage>('all');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [queue, setQueue] = useState<UploadQueueItem[]>([]);
+
+  const [translationsByResume, setTranslationsByResume] = useState<Record<string, TranslationMap>>({});
+  const [activeLanguage, setActiveLanguage] = useState<DetectedLanguage>('other');
+  const [translatingTo, setTranslatingTo] = useState<SupportedLanguage | null>(null);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+
+  const [modelStatus, setModelStatus] = useState<ModelStatusResponse | null>(null);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
+
+  const [settings, setSettings] = useState<PipelineSettings>(() => loadPipelineSettings());
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const userRef = useRef<User | null>(null);
+  userRef.current = user;
+  const settingsRef = useRef<PipelineSettings>(settings);
+  settingsRef.current = settings;
+  const queueRef = useRef<UploadQueueItem[]>(queue);
+  queueRef.current = queue;
+  const resumesRef = useRef<ResumeRecord[]>([]);
+  const updateProfileRef = useRef<
+    ((id: string, data: ParsedResumeData, opts?: { skipAudit?: boolean }) => Promise<void>) | null
+  >(null);
+  const loadedTranslationsRef = useRef<Set<string>>(new Set());
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setEmailVerified(Boolean(nextUser?.emailVerified));
+      setVerificationSent(false);
+      setAuthReady(true);
+      if (!nextUser) {
+        setSavedResumes([]);
+        setLoadingResumes(false);
+        loadedTranslationsRef.current.clear();
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const refreshModelStatus = useCallback(async () => {
+    setModelLoading(true);
+    setModelError(null);
+    try {
+      const next = await getModelStatus();
+      setModelStatus(next);
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : 'Unable to reach the model server.');
+    } finally {
+      setModelLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || (!user && !guestMode)) return;
+    void refreshModelStatus();
+  }, [authReady, user, guestMode, refreshModelStatus]);
+
+  const recordAudit = useCallback(
+    (
+      action: AuditAction,
+      target: string,
+      detail: string,
+      channel?: IngestionChannel
+    ) => {
+      const currentUser = userRef.current;
+      const scope = currentUser ? currentUser.uid : 'guest';
+      const actor = (currentUser?.email || currentUser?.displayName || 'Guest').slice(0, 200);
+      const resolvedChannel = channel ?? settingsRef.current.defaultChannel;
+      const tempId = makeClientId('log');
+      const entry: AuditLogEntry = {
+        id: tempId,
+        ownerId: currentUser?.uid ?? 'local',
+        actor,
+        action,
+        target: target.slice(0, 200),
+        channel: resolvedChannel,
+        detail: detail.slice(0, 500),
+        createdAtMs: Date.now(),
+        persisted: false,
+      };
+      setAuditLogs((prev) => {
+        const next = mergeAuditLogs([entry], prev);
+        saveLocalAuditLogs(scope, next);
+        return next;
+      });
+      if (currentUser && currentUser.emailVerified) {
+        void appendCloudAuditLog(
+          currentUser.uid,
+          actor,
+          action,
+          entry.target,
+          resolvedChannel,
+          entry.detail
+        )
+          .then((cloudId) => {
+            if (userRef.current?.uid !== currentUser.uid) return;
+            setAuditLogs((prev) => {
+              const updated = prev.map((item) =>
+                item.id === tempId ? { ...item, id: cloudId, persisted: true } : item
+              );
+              saveLocalAuditLogs(scope, updated);
+              return updated;
+            });
+          })
+          .catch((err) => {
+            console.error('Audit log write failed:', err);
+          });
+      }
+    },
+    []
+  );
+
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<PipelineSettings>) => {
+      const prev = settingsRef.current;
+      const next: PipelineSettings = { ...prev, ...patch };
+      settingsRef.current = next;
+      setSettings(next);
+      savePipelineSettings(next);
+      if (
+        patch.complianceAccepted !== undefined &&
+        patch.complianceAccepted !== prev.complianceAccepted
+      ) {
+        recordAudit(
+          'compliance_update',
+          'Data-protection terms',
+          patch.complianceAccepted
+            ? 'Confirmed authorization to process candidate resumes'
+            : 'Withdrew processing authorization'
+        );
+      }
+    },
+    [recordAudit]
+  );
+
+  const handleModelTrained = useCallback(
+    (report: TrainedModelReport, history: TrainingRunHistoryItem[]) => {
+      setModelStatus((prev) => ({
+        hasModel: true,
+        isTraining: false,
+        activeReport: report,
+        history,
+        datasets: prev?.datasets ?? [],
+      }));
+      recordAudit(
+        'model_train',
+        report.dataset.id,
+        `${report.winningModel.label} · ${report.split.counts.train}/${report.split.counts.val}/${report.split.counts.test} · Test ${(report.testMetrics.accuracy * 100).toFixed(1)}%`
+      );
+    },
+    [recordAudit]
+  );
+
+  const uid = user?.uid ?? null;
+  const auditScope = uid ? uid : guestMode ? 'guest' : null;
+
+  useEffect(() => {
+    if (!authReady || !auditScope) {
+      setAuditLogs([]);
+      setAuditLoading(false);
+      return;
+    }
+    const local = loadLocalAuditLogs(auditScope);
+    setAuditLogs(local);
+    if (!uid) {
+      setAuditLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setAuditLoading(true);
+    void loadCloudAuditLogs(uid)
+      .then((cloud) => {
+        if (cancelled) return;
+        const merged = mergeAuditLogs(cloud, local);
+        saveLocalAuditLogs(uid, merged);
+        setAuditLogs(merged);
+      })
+      .catch((err) => {
+        if (!cancelled) console.error('Failed to load cloud audit logs:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setAuditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, auditScope, uid]);
+
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    setLoadingResumes(true);
+    const unsubscribe = subscribeUserResumes(
+      uid,
+      (items) => {
+        setSavedResumes(items);
+        setLoadingResumes(false);
+      },
+      (err) => {
+        setLoadingResumes(false);
+        setFatalError(err);
+      }
+    );
+    return unsubscribe;
+  }, [authReady, uid]);
+
+  const allResumes = useMemo(() => {
+    const merged = [...localDrafts, ...savedResumes];
+    merged.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return merged;
+  }, [localDrafts, savedResumes]);
+  resumesRef.current = allResumes;
+
+  const uniqueSkillCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of allResumes) {
+      for (const s of r.skillNames) set.add(s);
+    }
+    return set.size;
+  }, [allResumes]);
+
+  const selectedResume = useMemo(
+    () => (selectedResumeId ? allResumes.find((r) => r.id === selectedResumeId) ?? null : null),
+    [allResumes, selectedResumeId]
+  );
+
+  // Sync active language and fetch cached translations once when selecting a saved resume
+  const selectedId = selectedResume?.id ?? null;
+  const selectedContentLang = selectedResume?.contentLanguage ?? 'other';
+  const selectedIsDraft = Boolean(selectedResume?.isLocalDraft);
+
+  useEffect(() => {
+    setActiveLanguage(selectedContentLang);
+    setTranslatingTo(null);
+    setTranslationError(null);
+  }, [selectedId, selectedContentLang]);
+
+  useEffect(() => {
+    if (!selectedId || selectedIsDraft || !uid) return;
+    const cacheKey = `${uid}:${selectedId}`;
+    if (loadedTranslationsRef.current.has(cacheKey)) return;
+    loadedTranslationsRef.current.add(cacheKey);
+
+    let cancelled = false;
+    void loadResumeTranslations(selectedId, uid)
+      .then((loaded) => {
+        if (cancelled) return;
+        setTranslationsByResume((prev) => ({
+          ...prev,
+          [selectedId]: { ...(prev[selectedId] ?? {}), ...loaded },
+        }));
+      })
+      .catch((err) => {
+        loadedTranslationsRef.current.delete(cacheKey);
+        if (!cancelled) {
+          console.error(err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, selectedIsDraft, uid]);
+
+  const displayedSelectedResume = useMemo(() => {
+    if (!selectedResume) return null;
+    if (activeLanguage === selectedResume.contentLanguage || activeLanguage === 'other') {
+      return selectedResume;
+    }
+    const cached = translationsByResume[selectedResume.id]?.[activeLanguage];
+    if (!cached) return selectedResume;
+    return {
+      ...selectedResume,
+      headline: cached.headline,
+      location: cached.location,
+      summary: cached.summary,
+      skills: cached.skills,
+      skillNames: cached.skillNames,
+      experience: cached.experience,
+      education: cached.education,
+      certifications: cached.certifications,
+      spokenLanguages: cached.spokenLanguages,
+      contentLanguage: cached.language,
+    };
+  }, [selectedResume, activeLanguage, translationsByResume]);
+
+  const handleOpenLogin = useCallback(() => {
+    setBannerError(null);
+    setGuestMode(false);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    setBannerError(null);
+    try {
+      await signOut(auth);
+      setSelectedResumeId(null);
+      setGuestMode(false);
+    } catch {
+      setBannerError('Unable to sign out right now.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleResendVerification = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current || verifyingBusy) return;
+    setVerifyingBusy(true);
+    setBannerError(null);
+    try {
+      await sendEmailVerification(current);
+      setVerificationSent(true);
+    } catch {
+      setBannerError('Unable to resend the verification email right now. Try again shortly.');
+    } finally {
+      setVerifyingBusy(false);
+    }
+  }, [verifyingBusy]);
+
+  const handleRefreshVerification = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current || verifyingBusy) return;
+    setVerifyingBusy(true);
+    setBannerError(null);
+    try {
+      await reload(current);
+      await current.getIdToken(true);
+      setEmailVerified(Boolean(current.emailVerified));
+      if (!current.emailVerified) {
+        setBannerError('Email is not verified yet. Open the link we sent to your inbox and check again.');
+      }
+    } catch {
+      setBannerError('Could not refresh verification status.');
+    } finally {
+      setVerifyingBusy(false);
+    }
+  }, [verifyingBusy]);
+
+  const updateQueueItem = useCallback((id: string, patch: Partial<UploadQueueItem>) => {
+    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, []);
+
+  const storeParsedResult = useCallback(
+    async (parsed: ParsedResumeData, source: ResumeSource): Promise<{ id: string; isLocalDraft: boolean }> => {
+      const currentUser = userRef.current;
+      const now = Date.now();
+      if (currentUser && currentUser.emailVerified) {
+        const newId = await createResume(currentUser.uid, parsed, source);
+        const optimistic: ResumeRecord = {
+          id: newId,
+          ownerId: currentUser.uid,
+          sourceFileName: source.fileName,
+          sourceMimeType: source.mimeType,
+          sourceFileSize: source.fileSize,
+          ...parsed,
+          reviewStage: 'new',
+          notes: '',
+          createdAtMs: now,
+          updatedAtMs: now,
+          isLocalDraft: false,
+        };
+        resumesRef.current = [optimistic, ...resumesRef.current.filter((r) => r.id !== newId)];
+        return { id: newId, isLocalDraft: false };
+      }
+      const draft: ResumeRecord = {
+        id: makeClientId('draft'),
+        ownerId: 'local',
+        sourceFileName: source.fileName,
+        sourceMimeType: source.mimeType,
+        sourceFileSize: source.fileSize,
+        ...parsed,
+        reviewStage: 'new',
+        notes: '',
+        createdAtMs: now,
+        updatedAtMs: now,
+        isLocalDraft: true,
+      };
+      resumesRef.current = [draft, ...resumesRef.current];
+      setLocalDrafts((prev) => [draft, ...prev]);
+      return { id: draft.id, isLocalDraft: true };
+    },
+    []
+  );
+
+  const processSingleJob = useCallback(
+    async (
+      queueId: string,
+      options: ParseOptions,
+      executor: () => Promise<ParseApiResponse>
+    ) => {
+      updateQueueItem(queueId, { status: 'parsing' });
+      const channel = options.channel ?? settingsRef.current.defaultChannel;
+      try {
+        const { parsed, source, readiness, parseModeUsed, ocrUsed } = await executor();
+        const duplicate = findDuplicateResume(parsed, source.fileName, resumesRef.current);
+        const policy = settingsRef.current.duplicatePolicy;
+        const modeLabel = parseModeUsed ? PARSE_MODE_LABELS[parseModeUsed] : 'Hybrid';
+
+        if (duplicate && policy === 'ask') {
+          updateQueueItem(queueId, {
+            status: 'duplicate',
+            candidateName: parsed.fullName,
+            skillCount: parsed.skills.length,
+            yearsExperience: parsed.totalYearsExperience,
+            sourceLanguage: parsed.sourceLanguage,
+            contentLanguage: parsed.contentLanguage,
+            readiness,
+            parseModeUsed,
+            ocrUsed,
+            channel,
+            duplicateOfId: duplicate.match.id,
+            duplicateOfName: duplicate.match.fullName,
+            duplicateReason: duplicate.reason,
+            pendingParsed: parsed,
+            pendingSource: source,
+          });
+          return;
+        }
+
+        if (duplicate && policy === 'skip') {
+          updateQueueItem(queueId, {
+            status: 'done',
+            resumeId: duplicate.match.id,
+            candidateName: parsed.fullName,
+            skillCount: parsed.skills.length,
+            yearsExperience: parsed.totalYearsExperience,
+            sourceLanguage: parsed.sourceLanguage,
+            contentLanguage: parsed.contentLanguage,
+            readiness,
+            parseModeUsed,
+            ocrUsed,
+            channel,
+            duplicateOutcome: 'skipped',
+          });
+          recordAudit(
+            'duplicate_skip',
+            parsed.fullName,
+            `Skipped ${source.fileName} (${duplicate.reason})`,
+            channel
+          );
+          return;
+        }
+
+        if (duplicate && policy === 'update') {
+          const currentUser = userRef.current;
+          if (!duplicate.match.isLocalDraft && currentUser && !currentUser.emailVerified) {
+            updateQueueItem(queueId, {
+              status: 'error',
+              error: 'Verify your email before updating a saved profile.',
+              readiness,
+              parseModeUsed,
+              ocrUsed,
+            });
+            return;
+          }
+          updateQueueItem(queueId, { status: 'saving', candidateName: parsed.fullName });
+          await updateProfileRef.current?.(duplicate.match.id, parsed, { skipAudit: true });
+          resumesRef.current = resumesRef.current.map((r) =>
+            r.id === duplicate.match.id ? { ...r, ...parsed, updatedAtMs: Date.now() } : r
+          );
+          updateQueueItem(queueId, {
+            status: 'done',
+            resumeId: duplicate.match.id,
+            candidateName: parsed.fullName,
+            skillCount: parsed.skills.length,
+            yearsExperience: parsed.totalYearsExperience,
+            sourceLanguage: parsed.sourceLanguage,
+            contentLanguage: parsed.contentLanguage,
+            isLocalDraft: duplicate.match.isLocalDraft,
+            readiness,
+            parseModeUsed,
+            ocrUsed,
+            channel,
+            duplicateOutcome: 'updated',
+          });
+          recordAudit(
+            'duplicate_update',
+            parsed.fullName,
+            `Updated existing profile from ${source.fileName} (${duplicate.reason})`,
+            channel
+          );
+          return;
+        }
+
+        updateQueueItem(queueId, { status: 'saving', candidateName: parsed.fullName });
+        const saved = await storeParsedResult(parsed, source);
+        updateQueueItem(queueId, {
+          status: 'done',
+          resumeId: saved.id,
+          candidateName: parsed.fullName,
+          skillCount: parsed.skills.length,
+          yearsExperience: parsed.totalYearsExperience,
+          sourceLanguage: parsed.sourceLanguage,
+          contentLanguage: parsed.contentLanguage,
+          isLocalDraft: saved.isLocalDraft,
+          readiness,
+          parseModeUsed,
+          ocrUsed,
+          channel,
+          duplicateOutcome: duplicate ? 'saved_new' : undefined,
+        });
+        recordAudit(
+          'parse',
+          parsed.fullName,
+          `${source.fileName} · ${modeLabel}${ocrUsed ? ' + OCR' : ''} · ${parsed.skills.length} skills`,
+          channel
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to parse resume.';
+        updateQueueItem(queueId, { status: 'error', error: message });
+      }
+    },
+    [recordAudit, storeParsedResult, updateQueueItem]
+  );
+
+  const handleResolveDuplicate = useCallback(
+    async (queueId: string, resolution: 'skip' | 'update' | 'save_new') => {
+      const item = queueRef.current.find((q) => q.id === queueId);
+      if (!item || item.status !== 'duplicate' || !item.pendingParsed || !item.pendingSource) {
+        return;
+      }
+      const parsed = item.pendingParsed;
+      const source = item.pendingSource;
+      const channel = item.channel ?? settingsRef.current.defaultChannel;
+
+      if (resolution === 'skip') {
+        updateQueueItem(queueId, {
+          status: 'done',
+          resumeId: item.duplicateOfId,
+          duplicateOutcome: 'skipped',
+          pendingParsed: undefined,
+          pendingSource: undefined,
+        });
+        recordAudit(
+          'duplicate_skip',
+          parsed.fullName,
+          `Skipped ${source.fileName}${item.duplicateReason ? ` (${item.duplicateReason})` : ''}`,
+          channel
+        );
+        return;
+      }
+
+      if (resolution === 'update' && item.duplicateOfId) {
+        const existing = resumesRef.current.find((r) => r.id === item.duplicateOfId);
+        const currentUser = userRef.current;
+        if (existing && !existing.isLocalDraft && currentUser && !currentUser.emailVerified) {
+          updateQueueItem(queueId, {
+            status: 'error',
+            error: 'Verify your email before updating a saved profile.',
+            pendingParsed: undefined,
+            pendingSource: undefined,
+          });
+          return;
+        }
+        updateQueueItem(queueId, { status: 'saving' });
+        try {
+          await updateProfileRef.current?.(item.duplicateOfId, parsed, { skipAudit: true });
+          resumesRef.current = resumesRef.current.map((r) =>
+            r.id === item.duplicateOfId ? { ...r, ...parsed, updatedAtMs: Date.now() } : r
+          );
+          updateQueueItem(queueId, {
+            status: 'done',
+            resumeId: item.duplicateOfId,
+            isLocalDraft: existing?.isLocalDraft,
+            duplicateOutcome: 'updated',
+            pendingParsed: undefined,
+            pendingSource: undefined,
+          });
+          recordAudit(
+            'duplicate_update',
+            parsed.fullName,
+            `Updated existing profile from ${source.fileName}`,
+            channel
+          );
+        } catch (err) {
+          updateQueueItem(queueId, {
+            status: 'error',
+            error: err instanceof Error ? err.message : 'Unable to update existing profile.',
+          });
+        }
+        return;
+      }
+
+      // save_new
+      updateQueueItem(queueId, { status: 'saving' });
+      try {
+        const saved = await storeParsedResult(parsed, source);
+        updateQueueItem(queueId, {
+          status: 'done',
+          resumeId: saved.id,
+          isLocalDraft: saved.isLocalDraft,
+          duplicateOutcome: 'saved_new',
+          pendingParsed: undefined,
+          pendingSource: undefined,
+        });
+        recordAudit(
+          'parse',
+          parsed.fullName,
+          `Saved ${source.fileName} as new profile (kept duplicate)`,
+          channel
+        );
+      } catch (err) {
+        updateQueueItem(queueId, {
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Unable to save resume.',
+        });
+      }
+    },
+    [recordAudit, storeParsedResult, updateQueueItem]
+  );
+
+  const handleCheckText = useCallback(
+    async (text: string, label: string): Promise<DocumentReadinessReport> => {
+      const report = await checkResumeText(text, label);
+      recordAudit(
+        'readiness_check',
+        label,
+        `${report.passCount}/${report.checks.length} passed, ${report.warnCount} warnings, ${report.failCount} failed`
+      );
+      return report;
+    },
+    [recordAudit]
+  );
+
+  const handleUploadFiles = useCallback(
+    (files: File[], options: ParseOptions) => {
+      setBannerError(null);
+      const jobs: { id: string; file: File }[] = [];
+      const newItems: UploadQueueItem[] = [];
+
+      for (const file of files) {
+        const id = makeClientId('job');
+        if (file.size === 0) {
+          newItems.push({
+            id,
+            fileName: file.name,
+            fileSize: 0,
+            status: 'error',
+            error: 'This file is empty.',
+          });
+          continue;
+        }
+        if (file.size > RESUME_LIMITS.maxFileSize) {
+          newItems.push({
+            id,
+            fileName: file.name,
+            fileSize: file.size,
+            status: 'error',
+            error: 'Exceeds the 10 MB upload limit.',
+          });
+          continue;
+        }
+        newItems.push({
+          id,
+          fileName: file.name,
+          fileSize: file.size,
+          status: 'queued',
+          targetLanguage: options.targetLanguage,
+        });
+        jobs.push({ id, file });
+      }
+
+      setQueue((prev) => [...newItems, ...prev]);
+
+      void (async () => {
+        for (const job of jobs) {
+          await processSingleJob(job.id, options, () => parseResumeFile(job.file, options));
+        }
+      })();
+    },
+    [processSingleJob]
+  );
+
+  const handleParseText = useCallback(
+    (text: string, label: string, options: ParseOptions) => {
+      setBannerError(null);
+      const id = makeClientId('job');
+      const size = new Blob([text]).size;
+      setQueue((prev) => [
+        {
+          id,
+          fileName: label,
+          fileSize: size,
+          status: 'queued',
+          targetLanguage: options.targetLanguage,
+        },
+        ...prev,
+      ]);
+      void processSingleJob(id, options, () => parseResumeText(text, label, options));
+    },
+    [processSingleJob]
+  );
+
+  const handleClearCompletedQueue = useCallback(() => {
+    setQueue((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error'));
+  }, []);
+
+  const handleSelectLanguage = useCallback(
+    async (lang: DetectedLanguage) => {
+      if (!selectedResume) return;
+      setTranslationError(null);
+
+      if (lang === selectedResume.contentLanguage || lang === 'other') {
+        setActiveLanguage(lang);
+        return;
+      }
+
+      const existing = translationsByResume[selectedResume.id]?.[lang];
+      if (existing) {
+        setActiveLanguage(lang);
+        return;
+      }
+
+      setTranslatingTo(lang);
+      const targetResumeId = selectedResume.id;
+      const isDraft = Boolean(selectedResume.isLocalDraft);
+      try {
+        const response = await translateResume(
+          {
+            headline: selectedResume.headline,
+            location: selectedResume.location,
+            summary: selectedResume.summary,
+            skills: selectedResume.skills,
+            skillNames: selectedResume.skillNames,
+            experience: selectedResume.experience,
+            education: selectedResume.education,
+            certifications: selectedResume.certifications,
+            spokenLanguages: selectedResume.spokenLanguages,
+          },
+          lang,
+          selectedResume.contentLanguage
+        );
+
+        let record: ResumeTranslation = {
+          language: lang,
+          ownerId: uid ?? 'local',
+          ...response.translation,
+          updatedAtMs: Date.now(),
+        };
+
+        const currentUser = userRef.current;
+        if (!isDraft && currentUser && currentUser.emailVerified) {
+          record = await saveResumeTranslation(
+            targetResumeId,
+            currentUser.uid,
+            lang,
+            response.translation
+          );
+        }
+
+        setTranslationsByResume((prev) => ({
+          ...prev,
+          [targetResumeId]: {
+            ...(prev[targetResumeId] ?? {}),
+            [lang]: record,
+          },
+        }));
+        setActiveLanguage(lang);
+        recordAudit(
+          'translate',
+          selectedResume.fullName,
+          `Translated from ${LANGUAGE_LABELS[selectedResume.contentLanguage]} to ${LANGUAGE_LABELS[lang]}`
+        );
+      } catch (err) {
+        setTranslationError(
+          err instanceof Error ? err.message : 'Unable to translate this CV right now.'
+        );
+      } finally {
+        setTranslatingTo(null);
+      }
+    },
+    [recordAudit, selectedResume, translationsByResume, uid]
+  );
+
+  const handleSelectTab = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    setSelectedResumeId(null);
+    if (tab !== 'resumes') {
+      setSkillFilter(null);
+      setStageFilterRequest('all');
+    }
+  }, []);
+
+  const handleOpenResumes = useCallback((stage?: ReviewStage) => {
+    setSelectedResumeId(null);
+    setSkillFilter(null);
+    setStageFilterRequest(stage ?? 'all');
+    setActiveTab('resumes');
+  }, []);
+
+  const handleOpenResume = useCallback((id: string) => {
+    setSelectedResumeId(id);
+    setActiveTab('resumes');
+  }, []);
+
+  const handleFilterBySkill = useCallback((skillName: string) => {
+    setSkillFilter(skillName);
+    setStageFilterRequest('all');
+    setSelectedResumeId(null);
+    setActiveTab('resumes');
+  }, []);
+
+  const handleUpdateStage = useCallback(
+    async (id: string, stage: ReviewStage) => {
+      setBannerError(null);
+      const target = resumesRef.current.find((r) => r.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id);
+      if (isDraft) {
+        setLocalDrafts((prev) =>
+          prev.map((d) => (d.id === id ? { ...d, reviewStage: stage, updatedAtMs: Date.now() } : d))
+        );
+        recordAudit(
+          'stage_change',
+          target?.fullName || id,
+          `Changed stage to ${REVIEW_STAGE_LABELS[stage]}`
+        );
+        return;
+      }
+      try {
+        await updateResumeStage(id, stage);
+        recordAudit(
+          'stage_change',
+          target?.fullName || id,
+          `Changed stage to ${REVIEW_STAGE_LABELS[stage]}`
+        );
+      } catch (err) {
+        setBannerError('Could not update review stage. Please try again.');
+        console.error(err);
+      }
+    },
+    [localDrafts, recordAudit]
+  );
+
+  const handleUpdateNotes = useCallback(
+    async (id: string, notes: string) => {
+      setBannerError(null);
+      const isDraft = localDrafts.some((d) => d.id === id);
+      if (isDraft) {
+        setLocalDrafts((prev) =>
+          prev.map((d) => (d.id === id ? { ...d, notes, updatedAtMs: Date.now() } : d))
+        );
+        return;
+      }
+      try {
+        await updateResumeNotes(id, notes);
+      } catch (err) {
+        setBannerError('Could not save notes. Please try again.');
+        console.error(err);
+        throw err;
+      }
+    },
+    [localDrafts]
+  );
+
+  const handleUpdateProfile = useCallback(
+    async (id: string, data: ParsedResumeData, opts?: { skipAudit?: boolean }) => {
+      setBannerError(null);
+      const isDraft = localDrafts.some((d) => d.id === id);
+      if (isDraft) {
+        setLocalDrafts((prev) =>
+          prev.map((d) => (d.id === id ? { ...d, ...data, updatedAtMs: Date.now() } : d))
+        );
+        setTranslationsByResume((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        if (!opts?.skipAudit) {
+          recordAudit('edit', data.fullName, 'Updated structured profile fields');
+        }
+        return;
+      }
+      await updateResumeProfile(id, data);
+      if (uid) {
+        try {
+          await clearResumeTranslations(id, uid);
+        } catch {
+          // Best-effort cache invalidation
+        }
+      }
+      setTranslationsByResume((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      if (!opts?.skipAudit) {
+        recordAudit('edit', data.fullName, 'Updated structured profile fields');
+      }
+    },
+    [localDrafts, recordAudit, uid]
+  );
+  updateProfileRef.current = handleUpdateProfile;
+
+  const handleDeleteResume = useCallback(
+    async (id: string) => {
+      setBannerError(null);
+      const target = resumesRef.current.find((r) => r.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id);
+      if (isDraft) {
+        setLocalDrafts((prev) => prev.filter((d) => d.id !== id));
+        setTranslationsByResume((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setSelectedResumeId(null);
+        recordAudit('delete', target?.fullName || id, 'Deleted session draft');
+        return;
+      }
+      try {
+        await deleteResume(id, uid ?? undefined);
+        setTranslationsByResume((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setSelectedResumeId(null);
+        recordAudit('delete', target?.fullName || id, 'Deleted saved resume from library');
+      } catch (err) {
+        setBannerError('Could not delete resume. Please try again.');
+        console.error(err);
+      }
+    },
+    [localDrafts, recordAudit, uid]
+  );
+
+  const handleSaveDraft = useCallback(
+    async (draft: ResumeRecord) => {
+      setBannerError(null);
+      const activeUser = userRef.current;
+      if (!activeUser) {
+        setGuestMode(false);
+        return;
+      }
+      if (!activeUser.emailVerified) {
+        setBannerError('Verify your email address using the banner above before saving drafts to your library.');
+        return;
+      }
+      try {
+        const newId = await createResume(
+          activeUser.uid,
+          draft,
+          {
+            fileName: draft.sourceFileName,
+            mimeType: draft.sourceMimeType,
+            fileSize: draft.sourceFileSize,
+          },
+          { reviewStage: draft.reviewStage, notes: draft.notes }
+        );
+        const draftTranslations = translationsByResume[draft.id];
+        if (draftTranslations) {
+          const entries = Object.values(draftTranslations).filter(Boolean) as ResumeTranslation[];
+          await Promise.all(
+            entries.map((tr) =>
+              saveResumeTranslation(newId, activeUser!.uid, tr.language, tr).catch(() => null)
+            )
+          );
+          setTranslationsByResume((prev) => {
+            const next = { ...prev };
+            next[newId] = draftTranslations;
+            delete next[draft.id];
+            return next;
+          });
+          loadedTranslationsRef.current.add(`${activeUser.uid}:${newId}`);
+        }
+        setLocalDrafts((prev) => prev.filter((d) => d.id !== draft.id));
+        setSelectedResumeId(newId);
+      } catch (err) {
+        setBannerError('Unable to save draft right now. Please try again.');
+        console.error(err);
+      }
+    },
+    [translationsByResume]
+  );
+
+  const activeBreadcrumb = () => {
+    if (selectedResume) {
+      return (
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm min-w-0">
+          <button
+            type="button"
+            onClick={() => setSelectedResumeId(null)}
+            className="text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            Resumes
+          </button>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+          <span className="font-bold italic text-slate-900 truncate pr-0.5">{selectedResume.fullName}</span>
+        </nav>
+      );
+    }
+    if (activeTab === 'resumes' && skillFilter) {
+      return (
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm min-w-0">
+          <button
+            type="button"
+            onClick={() => setSkillFilter(null)}
+            className="text-slate-500 hover:text-slate-900 whitespace-nowrap shrink-0"
+          >
+            Resumes
+          </button>
+          <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+          <span className="font-bold italic text-slate-900 truncate pr-0.5">{skillFilter}</span>
+        </nav>
+      );
+    }
+    const labels: Record<NavTab, string> = {
+      dashboard: 'Dashboard',
+      upload: 'Upload',
+      resumes: 'Resumes',
+      skills: 'Skills',
+      model: 'Model',
+      standards: 'Standards',
+    };
+    return <span className="text-sm font-bold italic text-slate-900 whitespace-nowrap pr-0.5">{labels[activeTab]}</span>;
+  };
+
+  if (!authReady) {
+    return (
+      <div className="isolate relative min-h-screen bg-[#FAF8F5] flex items-center justify-center">
+        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden" aria-hidden="true">
+          <img
+            src="/src/assets/images/corporate_office_background_1797420346658.jpg"
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#FAF8F5]/84 via-[#FAF8F5]/68 to-[#F3EFE8]/84 backdrop-blur-[1.5px]" />
+        </div>
+        <div className="relative z-10 flex flex-col items-center gap-3">
+          <div className="w-16 h-16 rounded-2xl bg-white p-2 border border-stone-200 shadow-sm flex items-center justify-center">
+            <img
+              src="/src/assets/images/docket_brand_logo_1797420025791.jpg"
+              alt="Docket"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </div>
+          <Loader2 className="w-5 h-5 text-[#B8860B] animate-spin" aria-label="Loading" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!user && !guestMode) {
+    return (
+      <LoginPage
+        onContinueAsGuest={() => setGuestMode(true)}
+        hasPendingDrafts={localDrafts.length > 0}
+      />
+    );
+  }
+
+  return (
+    <div className="isolate relative min-h-screen flex bg-[#FAF8F5] text-slate-900">
+      <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden" aria-hidden="true">
+        <img
+          src="/src/assets/images/corporate_office_background_1797420346658.jpg"
+          alt=""
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center"
+        />
+        <div className="absolute inset-0 bg-[#FAF8F5]/86 backdrop-blur-[2px]" />
+      </div>
+
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        resumeCount={allResumes.length}
+        skillCount={uniqueSkillCount}
+        user={user}
+        authReady={authReady}
+        authBusy={authBusy}
+        onSignIn={handleOpenLogin}
+        onSignOut={handleSignOut}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
+
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-20 h-14 px-4 sm:px-8 bg-[#FAF8F5]/90 backdrop-blur-md border-b border-stone-200 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation"
+              className="md:hidden p-1.5 -ml-1 text-slate-700 hover:text-slate-900 rounded-md"
+            >
+              <Menu className="w-5 h-5 text-[#966C08]" aria-hidden="true" />
+            </button>
+            {activeBreadcrumb()}
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {displayedSelectedResume && (
+              <button
+                type="button"
+                onClick={() => {
+                  downloadResumeJson(displayedSelectedResume, activeLanguage);
+                  recordAudit(
+                    'export',
+                    displayedSelectedResume.fullName,
+                    'Downloaded Docket JSON profile'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-stone-200 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap shrink-0 transition-colors duration-150"
+              >
+                <Download className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                Download JSON
+              </button>
+            )}
+            {!selectedResume && activeTab === 'resumes' && allResumes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  downloadResumesCsv(allResumes);
+                  recordAudit(
+                    'export',
+                    'Docket Standard (CSV)',
+                    `Exported ${allResumes.length} ${allResumes.length === 1 ? 'resume' : 'resumes'}`
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-stone-200 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap shrink-0 transition-colors duration-150"
+              >
+                <Download className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                Export CSV
+              </button>
+            )}
+            {(selectedResume || activeTab !== 'upload') && (
+              <button
+                type="button"
+                onClick={() => handleSelectTab('upload')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F2A4A] hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md whitespace-nowrap shrink-0 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2A4A]"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                Upload resume
+              </button>
+            )}
+          </div>
+        </header>
+
+        {user && !emailVerified && (
+          <div className="px-6 sm:px-8 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+            <span>
+              Verify your email{user.email ? ` (${user.email})` : ''} to save parsed resumes to your
+              cloud library.
+              {verificationSent ? ' Verification email sent.' : ''}
+            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                disabled={verifyingBusy}
+                onClick={handleResendVerification}
+                className="font-semibold underline underline-offset-4 hover:text-amber-950 disabled:opacity-50 whitespace-nowrap"
+              >
+                Resend email
+              </button>
+              <button
+                type="button"
+                disabled={verifyingBusy}
+                onClick={handleRefreshVerification}
+                className="px-2.5 py-1 font-semibold bg-white border border-amber-300 rounded-md hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+              >
+                I&apos;ve verified
+              </button>
+            </div>
+          </div>
+        )}
+
+        {bannerError && (
+          <div
+            role="alert"
+            className="px-6 sm:px-8 py-2.5 bg-red-50 border-b border-red-200 flex items-center justify-between gap-4 text-xs text-red-700"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{bannerError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBannerError(null)}
+              aria-label="Dismiss error"
+              className="p-1 text-red-700 hover:text-red-900 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0">
+          {selectedResume ? (
+            <ResumeDetailView
+              resume={selectedResume}
+              translations={translationsByResume[selectedResume.id] ?? {}}
+              activeLanguage={activeLanguage}
+              translatingTo={translatingTo}
+              translationError={translationError}
+              onSelectLanguage={handleSelectLanguage}
+              isSignedIn={Boolean(user)}
+              onBack={() => setSelectedResumeId(null)}
+              onUpdateStage={handleUpdateStage}
+              onUpdateNotes={handleUpdateNotes}
+              onUpdateProfile={handleUpdateProfile}
+              onDelete={handleDeleteResume}
+              onSaveDraft={handleSaveDraft}
+              onFilterBySkill={handleFilterBySkill}
+              activeModelId={modelStatus?.activeReport?.modelId ?? null}
+              onOpenModel={() => handleSelectTab('model')}
+            />
+          ) : activeTab === 'dashboard' ? (
+            <DashboardView
+              resumes={allResumes}
+              loading={loadingResumes}
+              auditLogs={auditLogs}
+              modelStatus={modelStatus}
+              settings={settings}
+              isSignedIn={Boolean(user)}
+              onOpenResume={handleOpenResume}
+              onOpenResumes={handleOpenResumes}
+              onFilterBySkill={handleFilterBySkill}
+              onOpenSkills={() => handleSelectTab('skills')}
+              onOpenUpload={() => handleSelectTab('upload')}
+              onOpenModel={() => handleSelectTab('model')}
+              onOpenStandards={() => handleSelectTab('standards')}
+              onExportCsv={() => {
+                downloadResumesCsv(allResumes);
+                recordAudit(
+                  'export',
+                  'Docket Standard (CSV)',
+                  `Exported ${allResumes.length} ${allResumes.length === 1 ? 'resume' : 'resumes'}`
+                );
+              }}
+              onSignIn={handleOpenLogin}
+            />
+          ) : activeTab === 'upload' ? (
+            <UploadView
+              queue={queue}
+              recentResumes={allResumes}
+              onUploadFiles={handleUploadFiles}
+              onParseText={handleParseText}
+              onClearCompletedQueue={handleClearCompletedQueue}
+              onOpenResume={handleOpenResume}
+              onViewAllResumes={() => handleSelectTab('resumes')}
+              isSignedIn={Boolean(user)}
+              onSignIn={handleOpenLogin}
+              settings={settings}
+              onUpdateSettings={handleUpdateSettings}
+              onResolveDuplicate={(queueId, resolution) =>
+                void handleResolveDuplicate(queueId, resolution)
+              }
+              onCheckText={handleCheckText}
+              onOpenStandards={() => handleSelectTab('standards')}
+            />
+          ) : activeTab === 'resumes' ? (
+            <ResumesTableView
+              resumes={allResumes}
+              loading={loadingResumes}
+              skillFilter={skillFilter}
+              initialStageFilter={stageFilterRequest}
+              onClearSkillFilter={() => setSkillFilter(null)}
+              onOpenResume={handleOpenResume}
+              onGoToUpload={() => handleSelectTab('upload')}
+              isSignedIn={Boolean(user)}
+              onSignIn={handleOpenLogin}
+            />
+          ) : activeTab === 'skills' ? (
+            <SkillsIndexView
+              resumes={allResumes}
+              onFilterBySkill={handleFilterBySkill}
+              onOpenResume={handleOpenResume}
+              onGoToUpload={() => handleSelectTab('upload')}
+            />
+          ) : activeTab === 'standards' ? (
+            <StandardsView
+              settings={settings}
+              onUpdateSettings={handleUpdateSettings}
+              resumes={allResumes}
+              auditLogs={auditLogs}
+              auditLoading={auditLoading}
+              user={user}
+              emailVerified={emailVerified}
+              onRecordAudit={recordAudit}
+            />
+          ) : (
+            <ModelTrainingView
+              status={modelStatus}
+              loading={modelLoading}
+              loadError={modelError}
+              resumes={allResumes}
+              onRetryLoad={() => void refreshModelStatus()}
+              onModelTrained={handleModelTrained}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

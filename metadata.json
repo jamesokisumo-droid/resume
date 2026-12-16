@@ -1,0 +1,6 @@
+{
+  "name": "Docket",
+  "description": "Upload resumes and automatically parse skills, work experience, education, and structured candidate profiles into a searchable library.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

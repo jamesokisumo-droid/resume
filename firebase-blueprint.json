@@ -1,0 +1,385 @@
+{
+  "entities": {
+    "Resume": {
+      "title": "Resume",
+      "description": "A parsed candidate resume containing contact details (PII), extracted skills, work experience, education, and private review metadata owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner who uploaded this resume.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceFileName": {
+          "type": "string",
+          "description": "Original uploaded file name or label for pasted text.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "sourceMimeType": {
+          "type": "string",
+          "description": "Validated MIME type of the uploaded resume file.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sourceFileSize": {
+          "type": "number",
+          "description": "File size in bytes (0 to 10485760)."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Parsed full name of the candidate (PII).",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "headline": {
+          "type": "string",
+          "description": "Primary job title or headline extracted from the resume.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Candidate email address if present (PII, empty string when absent).",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "description": "Candidate phone number if present (PII, empty string when absent).",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "location": {
+          "type": "string",
+          "description": "Candidate city, state, or country if present (PII).",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "links": {
+          "type": "array",
+          "description": "Up to 5 validated http/https profile URLs (each up to 300 chars)."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Concise professional summary derived from the resume.",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "totalYearsExperience": {
+          "type": "number",
+          "description": "Estimated total non-overlapping years of professional experience (0 to 70)."
+        },
+        "seniorityLevel": {
+          "type": "string",
+          "description": "Inferred career seniority level.",
+          "enum": [
+            "Intern",
+            "Junior",
+            "Mid-Level",
+            "Senior",
+            "Lead",
+            "Executive",
+            "Unspecified"
+          ]
+        },
+        "skills": {
+          "type": "array",
+          "description": "Up to 40 structured Skill objects extracted from the resume."
+        },
+        "skillNames": {
+          "type": "array",
+          "description": "Up to 40 normalized lowercase skill names (1 to 80 chars each) for filtering."
+        },
+        "experience": {
+          "type": "array",
+          "description": "Up to 20 structured Experience objects ordered reverse-chronologically."
+        },
+        "education": {
+          "type": "array",
+          "description": "Up to 10 structured Education objects."
+        },
+        "certifications": {
+          "type": "array",
+          "description": "Up to 15 certification or license strings (each up to 160 chars)."
+        },
+        "spokenLanguages": {
+          "type": "array",
+          "description": "Up to 10 spoken language strings (each up to 60 chars)."
+        },
+        "reviewStage": {
+          "type": "string",
+          "description": "User-managed review pipeline stage.",
+          "enum": [
+            "new",
+            "reviewed",
+            "shortlisted",
+            "archived"
+          ]
+        },
+        "notes": {
+          "type": "string",
+          "description": "Private reviewer notes added by the owner.",
+          "minLength": 0,
+          "maxLength": 4000
+        },
+        "sourceLanguage": {
+          "type": "string",
+          "description": "Detected or selected original language of the uploaded CV (optional on legacy documents).",
+          "enum": ["en", "es", "fr", "other"]
+        },
+        "contentLanguage": {
+          "type": "string",
+          "description": "Language of the primary parsed fields on this document (optional on legacy documents).",
+          "enum": ["en", "es", "fr", "other"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the resume record was saved (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sourceFileName",
+        "sourceMimeType",
+        "sourceFileSize",
+        "fullName",
+        "headline",
+        "email",
+        "phone",
+        "location",
+        "links",
+        "summary",
+        "totalYearsExperience",
+        "seniorityLevel",
+        "skills",
+        "skillNames",
+        "experience",
+        "education",
+        "certifications",
+        "spokenLanguages",
+        "reviewStage",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Skill": {
+      "title": "Skill",
+      "description": "An individual categorized skill stored inside Resume.skills.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Canonical display name of the skill.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "description": "Skill grouping category.",
+          "enum": [
+            "Technical",
+            "Tools",
+            "Domain",
+            "Languages",
+            "Soft Skills"
+          ]
+        },
+        "yearsMentioned": {
+          "type": "number",
+          "description": "Years of experience explicitly mentioned for this skill (0 to 50)."
+        }
+      },
+      "required": ["name", "category", "yearsMentioned"]
+    },
+    "Experience": {
+      "title": "Experience",
+      "description": "A single work experience entry stored inside Resume.experience.",
+      "type": "object",
+      "properties": {
+        "company": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "role": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "location": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "endDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "isCurrent": {
+          "type": "boolean"
+        },
+        "durationMonths": {
+          "type": "number",
+          "description": "Role duration in months (0 to 840)."
+        },
+        "highlights": {
+          "type": "array",
+          "description": "Up to 8 bullet highlights (each up to 400 chars)."
+        }
+      },
+      "required": [
+        "company",
+        "role",
+        "location",
+        "startDate",
+        "endDate",
+        "isCurrent",
+        "durationMonths",
+        "highlights"
+      ]
+    },
+    "Education": {
+      "title": "Education",
+      "description": "An education entry stored inside Resume.education.",
+      "type": "object",
+      "properties": {
+        "institution": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "degree": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "field": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "graduationDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        }
+      },
+      "required": ["institution", "degree", "field", "graduationDate"]
+    },
+    "ResumeTranslation": {
+      "title": "ResumeTranslation",
+      "description": "Cached translation of a parsed resume's descriptive fields into English, Spanish, or French.",
+      "type": "object",
+      "properties": {
+        "language": {
+          "type": "string",
+          "description": "Target translation language code matching the document ID.",
+          "enum": ["en", "es", "fr"]
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user (mirrors parent Resume.ownerId).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "headline": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "location": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 2000 },
+        "skills": { "type": "array", "description": "Up to 40 translated Skill objects." },
+        "skillNames": { "type": "array", "description": "Up to 40 lowercase skill names (1 to 80 chars each)." },
+        "experience": { "type": "array", "description": "Up to 20 translated Experience objects." },
+        "education": { "type": "array", "description": "Up to 10 translated Education objects." },
+        "certifications": { "type": "array", "description": "Up to 15 certification strings (each up to 160 chars)." },
+        "spokenLanguages": { "type": "array", "description": "Up to 10 spoken language strings (each up to 60 chars)." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of translation save." }
+      },
+      "required": [
+        "language",
+        "ownerId",
+        "headline",
+        "location",
+        "summary",
+        "skills",
+        "skillNames",
+        "experience",
+        "education",
+        "certifications",
+        "spokenLanguages",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only governance and compliance audit event owned by a single workspace user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "action": {
+          "type": "string",
+          "enum": [
+            "parse",
+            "readiness_check",
+            "duplicate_skip",
+            "duplicate_update",
+            "translate",
+            "edit",
+            "stage_change",
+            "export",
+            "delete",
+            "model_train",
+            "compliance_update"
+          ]
+        },
+        "target": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "channel": { "type": "string", "enum": ["upload", "email", "extension", "api"] },
+        "detail": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "actor", "action", "target", "channel", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/resumes/{resumeId}": {
+      "schema": {
+        "$ref": "#/entities/Resume"
+      },
+      "description": "Private per-user collection of parsed candidate resumes. Strictly restricted to the authenticated owner (ownerId == request.auth.uid) because documents store candidate PII."
+    },
+    "/resumes/{resumeId}/translations/{langCode}": {
+      "schema": {
+        "$ref": "#/entities/ResumeTranslation"
+      },
+      "description": "Cached English (en), Spanish (es), or French (fr) translations of a parent resume. Strictly restricted to the owner of the parent resume document."
+    },
+    "/auditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Append-only per-user compliance and activity audit log. Owner-only read; verified owner create; updates and deletes denied."
+    }
+  }
+}

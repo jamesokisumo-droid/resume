@@ -1,0 +1,18 @@
+[
+  {
+    "modelId": "mdl_mxpzmulr_244061",
+    "trainedAt": "2026-12-16T10:28:54.255Z",
+    "datasetId": "opensporks/resumes",
+    "datasetLabel": "OpenSporks Resumes (24 Categories)",
+    "ratioLabel": "70 / 20 / 10",
+    "seed": 42,
+    "usedTotal": 2479,
+    "classCount": 24,
+    "winningLabel": "Logistic Regression (1–2 gram, L2=1.5e-5)",
+    "valMacroF1": 0.6162,
+    "testAccuracy": 0.6573,
+    "testMacroF1": 0.6084,
+    "testTop3Accuracy": 0.8468,
+    "durationMs": 12065
+  }
+]
