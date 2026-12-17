@@ -13,7 +13,9 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
     }
 
     function incoming() {
@@ -194,6 +196,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(resumeId)
         && isValidResume(incoming())
+        && resource != null
         && existing().ownerId == request.auth.uid
         && immutableResumeFieldsUnchanged()
         && incoming().updatedAt == request.time
@@ -207,7 +210,8 @@ service cloud.firestore {
             'fullName', 'headline', 'email', 'phone', 'location', 'links',
             'summary', 'totalYearsExperience', 'seniorityLevel',
             'skills', 'skillNames', 'experience', 'education',
-            'certifications', 'spokenLanguages', 'updatedAt'
+            'certifications', 'spokenLanguages', 'sourceLanguage',
+            'contentLanguage', 'updatedAt'
           ])
         );
 

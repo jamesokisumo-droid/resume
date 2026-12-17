@@ -31,6 +31,7 @@ import {
 } from './lib/auditLog';
 import { applyTranslationToResume, downloadResumeJson, downloadResumesCsv } from './lib/export';
 import { auth } from './lib/firebase';
+import { formatFirestoreError } from './lib/firestoreHelpers';
 import {
   clearResumeTranslations,
   createResume,
@@ -159,6 +160,18 @@ export default function App() {
         setSavedResumes([]);
         setLoadingResumes(false);
         loadedTranslationsRef.current.clear();
+        return;
+      }
+      if (nextUser.emailVerified) {
+        void nextUser
+          .getIdTokenResult()
+          .then((result) => {
+            if (result.claims.email_verified !== true) {
+              return nextUser.getIdToken(true);
+            }
+            return undefined;
+          })
+          .catch(() => null);
       }
     });
     return unsubscribe;
@@ -656,7 +669,7 @@ export default function App() {
           channel
         );
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unable to parse resume.';
+        const message = formatFirestoreError(err, 'Unable to parse resume.');
         updateQueueItem(queueId, { status: 'error', error: message });
       }
     },
@@ -732,7 +745,7 @@ export default function App() {
         } catch (err) {
           updateQueueItem(queueId, {
             status: 'error',
-            error: err instanceof Error ? err.message : 'Unable to update existing profile.',
+            error: formatFirestoreError(err, 'Unable to update existing profile.'),
           });
         }
         return;
@@ -766,7 +779,7 @@ export default function App() {
       } catch (err) {
         updateQueueItem(queueId, {
           status: 'error',
-          error: err instanceof Error ? err.message : 'Unable to save resume.',
+          error: formatFirestoreError(err, 'Unable to save resume.'),
         });
       }
     },
@@ -1068,7 +1081,7 @@ export default function App() {
     async (id: string, stage: ReviewStage) => {
       setBannerError(null);
       const target = resumesRef.current.find((r) => r.id === id);
-      const isDraft = localDrafts.some((d) => d.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id) || Boolean(target?.isLocalDraft);
       if (isDraft) {
         setLocalDrafts((prev) =>
           prev.map((d) => (d.id === id ? { ...d, reviewStage: stage, updatedAtMs: Date.now() } : d))
@@ -1080,6 +1093,15 @@ export default function App() {
         );
         return;
       }
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        setBannerError('Sign in to update saved resumes.');
+        return;
+      }
+      if (!currentUser.emailVerified) {
+        setBannerError('Verify your email address using the banner above before updating saved resumes.');
+        return;
+      }
       try {
         await updateResumeStage(id, stage);
         recordAudit(
@@ -1088,7 +1110,7 @@ export default function App() {
           `Changed stage to ${REVIEW_STAGE_LABELS[stage]}`
         );
       } catch (err) {
-        setBannerError('Could not update review stage. Please try again.');
+        setBannerError(formatFirestoreError(err, 'Could not update review stage. Please try again.'));
         console.error(err);
       }
     },
@@ -1098,19 +1120,32 @@ export default function App() {
   const handleUpdateNotes = useCallback(
     async (id: string, notes: string) => {
       setBannerError(null);
-      const isDraft = localDrafts.some((d) => d.id === id);
+      const target = resumesRef.current.find((r) => r.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id) || Boolean(target?.isLocalDraft);
       if (isDraft) {
         setLocalDrafts((prev) =>
           prev.map((d) => (d.id === id ? { ...d, notes, updatedAtMs: Date.now() } : d))
         );
         return;
       }
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        const msg = 'Sign in to save notes on this resume.';
+        setBannerError(msg);
+        throw new Error(msg);
+      }
+      if (!currentUser.emailVerified) {
+        const msg = 'Verify your email address using the banner above before saving notes.';
+        setBannerError(msg);
+        throw new Error(msg);
+      }
       try {
         await updateResumeNotes(id, notes);
       } catch (err) {
-        setBannerError('Could not save notes. Please try again.');
+        const msg = formatFirestoreError(err, 'Could not save notes. Please try again.');
+        setBannerError(msg);
         console.error(err);
-        throw err;
+        throw new Error(msg);
       }
     },
     [localDrafts]
@@ -1119,7 +1154,8 @@ export default function App() {
   const handleUpdateProfile = useCallback(
     async (id: string, data: ParsedResumeData, opts?: { skipAudit?: boolean }) => {
       setBannerError(null);
-      const isDraft = localDrafts.some((d) => d.id === id);
+      const target = resumesRef.current.find((r) => r.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id) || Boolean(target?.isLocalDraft);
       if (isDraft) {
         setLocalDrafts((prev) =>
           prev.map((d) => (d.id === id ? { ...d, ...data, updatedAtMs: Date.now() } : d))
@@ -1134,7 +1170,18 @@ export default function App() {
         }
         return;
       }
-      await updateResumeProfile(id, data);
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        throw new Error('Sign in to update a saved profile.');
+      }
+      if (!currentUser.emailVerified) {
+        throw new Error('Verify your email address using the banner above before updating a saved profile.');
+      }
+      try {
+        await updateResumeProfile(id, data);
+      } catch (err) {
+        throw new Error(formatFirestoreError(err, 'Unable to save profile changes. Please try again.'));
+      }
       if (uid) {
         try {
           await clearResumeTranslations(id, uid);
@@ -1159,7 +1206,7 @@ export default function App() {
     async (id: string) => {
       setBannerError(null);
       const target = resumesRef.current.find((r) => r.id === id);
-      const isDraft = localDrafts.some((d) => d.id === id);
+      const isDraft = localDrafts.some((d) => d.id === id) || Boolean(target?.isLocalDraft);
       const cleanupLocalFile = () => {
         void deleteUploadedFile(id);
         setAvailableFileIds((prev) => {
@@ -1182,6 +1229,15 @@ export default function App() {
         recordAudit('delete', target?.fullName || id, 'Deleted session draft');
         return;
       }
+      const currentUser = userRef.current;
+      if (!currentUser) {
+        setBannerError('Sign in to delete saved resumes.');
+        return;
+      }
+      if (!currentUser.emailVerified) {
+        setBannerError('Verify your email address using the banner above before deleting saved resumes.');
+        return;
+      }
       try {
         await deleteResume(id, uid ?? undefined);
         setTranslationsByResume((prev) => {
@@ -1193,7 +1249,7 @@ export default function App() {
         setSelectedResumeId(null);
         recordAudit('delete', target?.fullName || id, 'Deleted saved resume from library');
       } catch (err) {
-        setBannerError('Could not delete resume. Please try again.');
+        setBannerError(formatFirestoreError(err, 'Could not delete resume. Please try again.'));
         console.error(err);
       }
     },
@@ -1252,7 +1308,7 @@ export default function App() {
         setLocalDrafts((prev) => prev.filter((d) => d.id !== draft.id));
         setSelectedResumeId(newId);
       } catch (err) {
-        setBannerError('Unable to save draft right now. Please try again.');
+        setBannerError(formatFirestoreError(err, 'Unable to save draft right now. Please try again.'));
         console.error(err);
       }
     },

@@ -165,6 +165,26 @@ export async function runDirtyDozenTests() {
         updatedAt: serverTimestamp(),
       })
     );
+    await assertSucceeds(
+      updateDoc(doc(alice, 'resumes', 'res_1'), {
+        headline: 'Ingénieur Frontend Senior',
+        sourceLanguage: 'en',
+        contentLanguage: 'fr',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(alice, 'resumes', 'res_1'), {
+        contentLanguage: 'de',
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(unverified, 'resumes', 'res_1'), {
+        reviewStage: 'reviewed',
+        updatedAt: serverTimestamp(),
+      })
+    );
   } finally {
     await testEnv.cleanup();
   }

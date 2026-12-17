@@ -14,6 +14,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from './firebase';
+import { runWithVerifiedTokenRetry } from './firestoreHelpers';
 import {
   RESUME_LIMITS,
   clampNumber,
@@ -134,7 +135,7 @@ export async function createResume(
   };
 
   try {
-    await setDoc(ref, payload);
+    await runWithVerifiedTokenRetry(() => setDoc(ref, payload));
     return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -144,10 +145,12 @@ export async function createResume(
 export async function updateResumeStage(id: string, reviewStage: ReviewStage): Promise<void> {
   const path = `${RESUMES_COLLECTION}/${id}`;
   try {
-    await updateDoc(doc(db, RESUMES_COLLECTION, id), {
-      reviewStage: normalizeReviewStage(reviewStage),
-      updatedAt: serverTimestamp(),
-    });
+    await runWithVerifiedTokenRetry(() =>
+      updateDoc(doc(db, RESUMES_COLLECTION, id), {
+        reviewStage: normalizeReviewStage(reviewStage),
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -156,10 +159,12 @@ export async function updateResumeStage(id: string, reviewStage: ReviewStage): P
 export async function updateResumeNotes(id: string, notes: string): Promise<void> {
   const path = `${RESUMES_COLLECTION}/${id}`;
   try {
-    await updateDoc(doc(db, RESUMES_COLLECTION, id), {
-      notes: cleanString(notes, RESUME_LIMITS.maxNotes),
-      updatedAt: serverTimestamp(),
-    });
+    await runWithVerifiedTokenRetry(() =>
+      updateDoc(doc(db, RESUMES_COLLECTION, id), {
+        notes: cleanString(notes, RESUME_LIMITS.maxNotes),
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -169,24 +174,28 @@ export async function updateResumeProfile(id: string, parsed: ParsedResumeData):
   const clean = sanitizeParsedResume(parsed);
   const path = `${RESUMES_COLLECTION}/${id}`;
   try {
-    await updateDoc(doc(db, RESUMES_COLLECTION, id), {
-      fullName: clean.fullName,
-      headline: clean.headline,
-      email: clean.email,
-      phone: clean.phone,
-      location: clean.location,
-      links: clean.links,
-      summary: clean.summary,
-      totalYearsExperience: clean.totalYearsExperience,
-      seniorityLevel: clean.seniorityLevel,
-      skills: clean.skills,
-      skillNames: clean.skillNames,
-      experience: clean.experience,
-      education: clean.education,
-      certifications: clean.certifications,
-      spokenLanguages: clean.spokenLanguages,
-      updatedAt: serverTimestamp(),
-    });
+    await runWithVerifiedTokenRetry(() =>
+      updateDoc(doc(db, RESUMES_COLLECTION, id), {
+        fullName: clean.fullName,
+        headline: clean.headline,
+        email: clean.email,
+        phone: clean.phone,
+        location: clean.location,
+        links: clean.links,
+        summary: clean.summary,
+        totalYearsExperience: clean.totalYearsExperience,
+        seniorityLevel: clean.seniorityLevel,
+        skills: clean.skills,
+        skillNames: clean.skillNames,
+        experience: clean.experience,
+        education: clean.education,
+        certifications: clean.certifications,
+        spokenLanguages: clean.spokenLanguages,
+        sourceLanguage: clean.sourceLanguage,
+        contentLanguage: clean.contentLanguage,
+        updatedAt: serverTimestamp(),
+      })
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -247,9 +256,11 @@ export async function saveResumeTranslation(
   };
 
   try {
-    await setDoc(
-      doc(db, RESUMES_COLLECTION, resumeId, TRANSLATIONS_SUBCOLLECTION, language),
-      payload
+    await runWithVerifiedTokenRetry(() =>
+      setDoc(
+        doc(db, RESUMES_COLLECTION, resumeId, TRANSLATIONS_SUBCOLLECTION, language),
+        payload
+      )
     );
     return {
       language,
@@ -269,7 +280,9 @@ export async function clearResumeTranslations(resumeId: string, ownerId: string)
     langs.map(async (lang) => {
       const path = `${RESUMES_COLLECTION}/${resumeId}/${TRANSLATIONS_SUBCOLLECTION}/${lang}`;
       try {
-        await deleteDoc(doc(db, RESUMES_COLLECTION, resumeId, TRANSLATIONS_SUBCOLLECTION, lang));
+        await runWithVerifiedTokenRetry(() =>
+          deleteDoc(doc(db, RESUMES_COLLECTION, resumeId, TRANSLATIONS_SUBCOLLECTION, lang))
+        );
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, path);
       }
@@ -287,7 +300,7 @@ export async function deleteResume(id: string, ownerId?: string): Promise<void> 
   }
   const path = `${RESUMES_COLLECTION}/${id}`;
   try {
-    await deleteDoc(doc(db, RESUMES_COLLECTION, id));
+    await runWithVerifiedTokenRetry(() => deleteDoc(doc(db, RESUMES_COLLECTION, id)));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

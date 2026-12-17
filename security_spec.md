@@ -6,7 +6,7 @@
 2. **Verified Identity for Writes**: All `create`, `update`, and `delete` operations require `request.auth != null && request.auth.token.email_verified == true`.
 3. **Immutable Provenance & Ownership**: `ownerId`, `sourceFileName`, `sourceMimeType`, `sourceFileSize`, and `createdAt` are set once on creation and can never be modified during any update.
 4. **Strict Server Timestamps**: `createdAt` must equal `request.time` on create; `updatedAt` must equal `request.time` on both create and update. Client-supplied timestamps are rejected.
-5. **Exact Schema & No Shadow Fields**: Every create must contain the exact 23 declared keys (`hasAll` and `hasOnly`). Every update runs through `isValidResume(incoming())` and one of three explicit action branches (`updateStage`, `updateNotes`, `editProfile`) bounded by `affectedKeys().hasOnly(...)`.
+5. **Exact Schema & No Shadow Fields**: Every resume must contain the 23 required keys and only the 25 declared keys (`hasAll` and `hasOnly`, allowing optional `sourceLanguage` and `contentLanguage`). Every update runs through `isValidResume(incoming())` and one of three explicit action branches (`updateStage`, `updateNotes`, `editProfile`, including `sourceLanguage`/`contentLanguage`) bounded by `affectedKeys().hasOnly(...)`.
 6. **Path ID Hardening**: Single-document operations (`get`, `create`, `update`, `delete`) verify `isValidId(resumeId)` (`^[a-zA-Z0-9_\-]+$`, length `<= 128`). `list` does not check `isValidId` and enforces `resource.data.ownerId == request.auth.uid`.
 7. **Volumetric & Array Bounds**: Every string has an explicit `.size()` ceiling matching `firebase-blueprint.json`. Every array is bounded (`links <= 5`, `skills <= 40`, `skillNames <= 40`, `experience <= 20`, `education <= 10`, `certifications <= 15`, `spokenLanguages <= 10`, `highlights <= 8`) with element-0 structural/type checks.
 8. **Mutable Review Pipeline**: `reviewStage` transitions among `new`, `reviewed`, `shortlisted`, and `archived`. Unlike a closed game outcome, users may restore an archived candidate or permanently delete a record, so there is no irreversible terminal lock.
@@ -36,7 +36,7 @@
 
 ## Phase 5: Red Team Audit & Conflict Report
 
-- **Shadow Update Test**: PASS — `create` enforces `hasAll` + `hasOnly` (exact 23 keys); `update` enforces `isValidResume(incoming())` (which includes exact key check) plus per-action `affectedKeys().hasOnly(...)`.
+- **Shadow Update Test**: PASS — `create` enforces `hasAll` (23 required) + `hasOnly` (25 allowed keys, including optional `sourceLanguage`/`contentLanguage`); `update` enforces `isValidResume(incoming())` (which includes the exact key check) plus per-action `affectedKeys().hasOnly(...)`.
 - **Email Spoofing Test**: PASS — No `request.auth.token.email` matching is used, and all writes require `request.auth.token.email_verified == true`.
 - **PII Blanket Test**: PASS — `get` requires `isSignedIn() && isValidId(resumeId) && existing().ownerId == request.auth.uid`. Non-owners cannot read any resume.
 - **Query Trust Test**: PASS — `list` requires `isSignedIn() && existing().ownerId == request.auth.uid`. Client queries without `where('ownerId', '==', uid)` are rejected by Firestore.

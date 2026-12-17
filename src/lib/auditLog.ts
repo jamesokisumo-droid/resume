@@ -10,6 +10,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { OperationType, db, handleFirestoreError } from './firebase';
+import { runWithVerifiedTokenRetry } from './firestoreHelpers';
 import type {
   AuditAction,
   AuditLogEntry,
@@ -185,15 +186,17 @@ export async function appendCloudAuditLog(
   const ref = doc(collection(db, AUDIT_LOGS_COLLECTION));
   const path = `${AUDIT_LOGS_COLLECTION}/${ref.id}`;
   try {
-    await setDoc(ref, {
-      ownerId: clip(uid, 128),
-      actor: clip(actor, 200) || 'User',
-      action: safeAction,
-      target: clip(target, 200),
-      channel: safeChannel,
-      detail: clip(detail, 500),
-      createdAt: serverTimestamp(),
-    });
+    await runWithVerifiedTokenRetry(() =>
+      setDoc(ref, {
+        ownerId: clip(uid, 128),
+        actor: clip(actor, 200) || 'User',
+        action: safeAction,
+        target: clip(target, 200),
+        channel: safeChannel,
+        detail: clip(detail, 500),
+        createdAt: serverTimestamp(),
+      })
+    );
     return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

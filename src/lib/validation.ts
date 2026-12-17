@@ -174,7 +174,9 @@ export function deriveSkillNames(skills: ParsedSkill[]): string[] {
   const seen = new Set<string>();
   const names: string[] = [];
   for (const skill of skills) {
-    const key = cleanString(skill.name, RESUME_LIMITS.maxSkillName).toLowerCase();
+    const key = cleanString(skill.name, RESUME_LIMITS.maxSkillName)
+      .toLowerCase()
+      .slice(0, RESUME_LIMITS.maxSkillName);
     if (key && !seen.has(key)) {
       seen.add(key);
       names.push(key);

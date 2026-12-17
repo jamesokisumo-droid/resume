@@ -228,6 +228,8 @@ export function ResumeDetailView({
       await onUpdateNotes(resume.id, notesDraft);
       setNotesSaved(true);
       window.setTimeout(() => setNotesSaved(false), 1800);
+    } catch {
+      // Error feedback is rendered by App's banner
     } finally {
       setSavingNotes(false);
     }
