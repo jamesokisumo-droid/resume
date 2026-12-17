@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
@@ -10,7 +11,7 @@
   },
   "headers": [
     {
-      "source": "/index.html",
+      "source": "/",
       "headers": [
         {
           "key": "Cache-Control",
@@ -19,7 +20,7 @@
       ]
     },
     {
-      "source": "/((?!api(?:/|$)|assets(?:/|$)|src/assets(?:/|$)).*)",
+      "source": "/index.html",
       "headers": [
         {
           "key": "Cache-Control",
@@ -31,10 +32,10 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api"
+      "destination": "/api/index"
     },
     {
-      "source": "/((?!api(?:/|$)).*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]
