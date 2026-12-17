@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ChangeEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   Columns2,
@@ -56,6 +56,9 @@ type PaneMode = 'file' | 'formatted' | 'split';
 
 function canPreviewPdfInline(): boolean {
   if (typeof navigator === 'undefined') return false;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')) {
+    return false;
+  }
   if (typeof navigator.pdfViewerEnabled === 'boolean') {
     return navigator.pdfViewerEnabled;
   }
@@ -76,6 +79,8 @@ export function ResumeViewerModal({
 }: ResumeViewerModalProps) {
   const titleId = useId();
   const attachInputId = useId();
+  const formattedScrollRef = useRef<HTMLDivElement | null>(null);
+  const translationReqRef = useRef(0);
 
   const [storedFile, setStoredFile] = useState<StoredUploadedFile | null>(standaloneFile);
   const [loadingFile, setLoadingFile] = useState(Boolean(resume));
@@ -86,16 +91,23 @@ export function ResumeViewerModal({
 
   const defaultLang: DetectedLanguage = initialLanguage ?? resume?.contentLanguage ?? 'other';
   const [viewLang, setViewLang] = useState<DetectedLanguage>(defaultLang);
+  const [localTranslations, setLocalTranslations] = useState<
+    Partial<Record<SupportedLanguage, ResumeTranslation>>
+  >({});
   const [translatingTo, setTranslatingTo] = useState<SupportedLanguage | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastFailedLang, setLastFailedLang] = useState<SupportedLanguage | null>(null);
   const [downloadFormat, setDownloadFormat] = useState<DownloadDocFormat>('html');
   const [attaching, setAttaching] = useState(false);
 
   const resumeId = resume?.id ?? null;
 
   useEffect(() => {
+    translationReqRef.current += 1;
     setViewLang(initialLanguage ?? resume?.contentLanguage ?? 'other');
+    setLocalTranslations({});
     setErrorMsg(null);
+    setLastFailedLang(null);
     setTranslatingTo(null);
     setPaneChosenManually(false);
   }, [resumeId, initialLanguage, resume?.contentLanguage]);
@@ -149,16 +161,10 @@ export function ResumeViewerModal({
       (previewKind === 'image' ||
         previewKind === 'text' ||
         (previewKind === 'pdf' && inlinePdfSupported));
-    if (canPreviewInline) {
-      const openingTranslated =
-        Boolean(initialLanguage) &&
-        initialLanguage !== 'other' &&
-        initialLanguage !== resume.contentLanguage;
-      setPaneMode(isDesktop ? 'split' : openingTranslated ? 'formatted' : 'file');
-    } else {
-      setPaneMode('formatted');
-    }
-  }, [storedFile, loadingFile, resume, paneChosenManually, previewKind, inlinePdfSupported, initialLanguage]);
+    // On desktop show original + formatted/translated CV side by side when inline preview works.
+    // On mobile/tablet open directly on the readable CV so translated content is visible immediately.
+    setPaneMode(isDesktop && canPreviewInline ? 'split' : 'formatted');
+  }, [storedFile, loadingFile, resume, paneChosenManually, previewKind, inlinePdfSupported]);
 
   useEffect(() => {
     if (!storedFile) {
@@ -202,43 +208,69 @@ export function ResumeViewerModal({
     };
   }, [onClose]);
 
+  const effectiveTranslations = useMemo(
+    () => ({ ...translations, ...localTranslations }),
+    [translations, localTranslations]
+  );
+
   const displayResume = useMemo(() => {
     if (!resume) return null;
-    return applyTranslationToResume(resume, viewLang, translations);
-  }, [resume, viewLang, translations]);
+    return applyTranslationToResume(resume, viewLang, effectiveTranslations);
+  }, [resume, viewLang, effectiveTranslations]);
 
   const labels = getSectionLabels(displayResume?.contentLanguage ?? 'en');
+
+  const scrollFormattedToTop = () => {
+    requestAnimationFrame(() => {
+      formattedScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  };
 
   const handleSelectLanguage = async (lang: DetectedLanguage) => {
     if (!resume) return;
     setErrorMsg(null);
-    const ensureFormattedVisible = () => {
-      if (paneMode === 'file') {
-        setPaneMode('formatted');
-        setPaneChosenManually(true);
-      }
-    };
+    setLastFailedLang(null);
+    setPaneChosenManually(true);
+    setPaneMode((prev) => (prev === 'file' ? 'formatted' : prev));
 
-    if (lang === 'other' || lang === resume.contentLanguage || translations[lang]) {
+    if (lang === 'other' || lang === resume.contentLanguage || effectiveTranslations[lang]) {
+      translationReqRef.current += 1;
+      setTranslatingTo(null);
       setViewLang(lang);
-      ensureFormattedVisible();
+      scrollFormattedToTop();
       return;
     }
 
-    if (!onEnsureTranslation) return;
+    if (!onEnsureTranslation) {
+      setErrorMsg('Translation is currently unavailable for this resume.');
+      return;
+    }
+
+    const reqId = ++translationReqRef.current;
     setTranslatingTo(lang);
+    scrollFormattedToTop();
     try {
       const result = await onEnsureTranslation(resume, lang);
+      if (translationReqRef.current !== reqId) return;
       if (result) {
+        setLocalTranslations((prev) => ({ ...prev, [lang]: result }));
         setViewLang(lang);
-        ensureFormattedVisible();
+        setPaneMode((prev) => (prev === 'file' ? 'formatted' : prev));
+        scrollFormattedToTop();
+      } else {
+        setLastFailedLang(lang);
+        setErrorMsg(`Could not load the ${LANGUAGE_LABELS[lang]} translation. Please try again.`);
       }
     } catch (err) {
+      if (translationReqRef.current !== reqId) return;
+      setLastFailedLang(lang);
       setErrorMsg(
         err instanceof Error ? err.message : 'Unable to translate this resume right now.'
       );
     } finally {
-      setTranslatingTo(null);
+      if (translationReqRef.current === reqId) {
+        setTranslatingTo(null);
+      }
     }
   };
 
@@ -291,10 +323,19 @@ export function ResumeViewerModal({
   const fileSize = storedFile?.fileSize ?? resume?.sourceFileSize ?? 0;
 
   const isViewingTranslation =
-    Boolean(resume) &&
+    resume !== null &&
     viewLang !== 'other' &&
-    viewLang !== resume?.contentLanguage &&
-    Boolean(translations[viewLang]);
+    viewLang !== resume.contentLanguage &&
+    Boolean(effectiveTranslations[viewLang]);
+
+  const isIntakeTranslated =
+    resume !== null &&
+    resume.sourceLanguage !== 'other' &&
+    resume.contentLanguage !== 'other' &&
+    resume.sourceLanguage !== resume.contentLanguage &&
+    viewLang === resume.contentLanguage;
+
+  const isTranslatedView = isViewingTranslation || isIntakeTranslated;
 
   const renderOriginalPane = () => {
     if (loadingFile) {
@@ -465,27 +506,101 @@ export function ResumeViewerModal({
   const renderFormattedPane = () => {
     if (!displayResume || !resume) return null;
     const contactParts = [displayResume.location, resume.email, resume.phone].filter(Boolean);
+    const activeLangLabel =
+      displayResume.contentLanguage !== 'other'
+        ? LANGUAGE_LABELS[displayResume.contentLanguage]
+        : 'Original';
+    const hasBodyContent = Boolean(
+      displayResume.headline ||
+        displayResume.summary ||
+        displayResume.experience.length > 0 ||
+        displayResume.education.length > 0 ||
+        displayResume.skills.length > 0 ||
+        displayResume.certifications.length > 0 ||
+        displayResume.spokenLanguages.length > 0
+    );
+    const sourceLabel =
+      resume.sourceLanguage !== 'other' && resume.sourceLanguage !== displayResume.contentLanguage
+        ? LANGUAGE_LABELS[resume.sourceLanguage]
+        : null;
 
     return (
-      <div className="h-full overflow-auto bg-white border border-stone-200 rounded-md p-6 sm:p-8 space-y-6">
-        <div className="border-b border-stone-200 pb-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-xl font-bold text-[#0F2A4A]">{resume.fullName}</h3>
-            <span className="text-xs text-slate-500">
-              {isViewingTranslation
-                ? `${LANGUAGE_LABELS[displayResume.contentLanguage]} translation`
-                : displayResume.contentLanguage !== 'other'
-                  ? LANGUAGE_LABELS[displayResume.contentLanguage]
-                  : 'Original'}
+      <div className="flex flex-col h-full min-h-0 bg-white border border-stone-200 rounded-md overflow-hidden">
+        <div className="px-4 py-2 bg-[#F6F3ED] border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F2A4A]">
+            <Globe className="w-3.5 h-3.5 text-[#966C08] shrink-0" aria-hidden="true" />
+            {translatingTo ? (
+              <span>Translating to {LANGUAGE_LABELS[translatingTo]}...</span>
+            ) : isTranslatedView ? (
+              <span>
+                Translated CV · {activeLangLabel}
+                {sourceLabel ? (
+                  <span className="font-normal text-slate-600"> (from {sourceLabel})</span>
+                ) : null}
+              </span>
+            ) : (
+              <span>Formatted CV · {activeLangLabel}</span>
+            )}
+          </span>
+          {!translatingTo && !isTranslatedView && (
+            <span className="text-[11px] text-slate-500">
+              Choose a language above to translate
             </span>
-          </div>
-          {displayResume.headline && (
-            <p className="mt-1 text-sm text-slate-700">{displayResume.headline}</p>
-          )}
-          {contactParts.length > 0 && (
-            <p className="mt-1.5 text-xs text-slate-500 break-words">{contactParts.join(' · ')}</p>
           )}
         </div>
+
+        <div
+          ref={formattedScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-8 space-y-6"
+        >
+          {translatingTo && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-3 px-4 py-3 bg-[#F6F3ED] border border-stone-300 rounded-md text-xs sm:text-sm text-slate-800"
+            >
+              <Loader2 className="w-4 h-4 text-[#B8860B] animate-spin shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-semibold text-[#0F2A4A]">
+                  Translating resume into {LANGUAGE_LABELS[translatingTo]}...
+                </p>
+                <p className="text-xs text-slate-600">
+                  Your translated CV will appear here in a few seconds.
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className={translatingTo ? 'opacity-50 pointer-events-none space-y-6' : 'space-y-6'}>
+            <div className="border-b border-stone-200 pb-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="text-lg sm:text-xl font-bold text-[#0F2A4A]">{resume.fullName}</h3>
+                <span className="text-xs text-slate-500">
+                  {isTranslatedView ? `${activeLangLabel} translation` : activeLangLabel}
+                </span>
+              </div>
+              {displayResume.headline && (
+                <p className="mt-1 text-sm text-slate-700">{displayResume.headline}</p>
+              )}
+              {contactParts.length > 0 && (
+                <p className="mt-1.5 text-xs text-slate-500 break-words">
+                  {contactParts.join(' · ')}
+                </p>
+              )}
+            </div>
+
+            {!hasBodyContent && !translatingTo && (
+              <div className="py-8 px-4 text-center bg-[#FAF8F5] border border-stone-200 rounded-md space-y-2">
+                <p className="text-sm font-semibold text-slate-900">
+                  No readable resume sections were extracted
+                </p>
+                <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+                  This file did not contain structured CV text (such as summary, experience,
+                  education, or skills). Try viewing the original file or re-uploading in Hybrid or
+                  AI / LLM mode.
+                </p>
+              </div>
+            )}
 
         {displayResume.summary && (
           <section className="space-y-1.5">
@@ -596,16 +711,20 @@ export function ResumeViewerModal({
             </p>
           </section>
         )}
+          </div>
+        </div>
       </div>
     );
   };
+
+  const cvTabLabel = translatingTo || isTranslatedView ? 'Translated CV' : 'Formatted CV';
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-5"
     >
       <button
         type="button"
@@ -613,9 +732,9 @@ export function ResumeViewerModal({
         onClick={onClose}
         className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
       />
-      <div className="relative z-10 w-full max-w-6xl h-[92vh] bg-[#FAF8F5] border border-stone-300 rounded-lg flex flex-col overflow-hidden">
+      <div className="relative z-10 w-full max-w-6xl h-[100dvh] sm:h-[92dvh] bg-[#FAF8F5] border-0 sm:border border-stone-300 rounded-none sm:rounded-lg flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-4 sm:px-6 py-3.5 bg-white border-b border-stone-200 flex items-center justify-between gap-4 shrink-0">
+        <div className="px-3.5 sm:px-6 py-2.5 sm:py-3.5 bg-white border-b border-stone-200 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 id={titleId} className="text-base sm:text-lg font-bold text-slate-900 truncate">
               {headerTitle}
@@ -641,30 +760,14 @@ export function ResumeViewerModal({
         </div>
 
         {/* Toolbar */}
-        <div className="px-4 sm:px-6 py-2.5 bg-[#F3F0EA] border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="px-3.5 sm:px-6 py-2 sm:py-2.5 bg-[#F3F0EA] border-b border-stone-200 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {resume && (
               <div
                 role="tablist"
                 aria-label="Viewer layout"
-                className="inline-flex items-center gap-1 p-1 bg-white border border-stone-200 rounded-md"
+                className="inline-flex items-center gap-1 p-0.5 sm:p-1 bg-white border border-stone-200 rounded-md"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={paneMode === 'file'}
-                  onClick={() => {
-                    setPaneMode('file');
-                    setPaneChosenManually(true);
-                  }}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-sm whitespace-nowrap transition-colors duration-150 ${
-                    paneMode === 'file'
-                      ? 'bg-[#0F2A4A] text-white'
-                      : 'text-slate-700 hover:text-slate-900 hover:bg-[#F6F3ED]'
-                  }`}
-                >
-                  Uploaded file
-                </button>
                 <button
                   type="button"
                   role="tab"
@@ -679,7 +782,23 @@ export function ResumeViewerModal({
                       : 'text-slate-700 hover:text-slate-900 hover:bg-[#F6F3ED]'
                   }`}
                 >
-                  Formatted CV
+                  {cvTabLabel}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={paneMode === 'file'}
+                  onClick={() => {
+                    setPaneMode('file');
+                    setPaneChosenManually(true);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-sm whitespace-nowrap transition-colors duration-150 ${
+                    paneMode === 'file'
+                      ? 'bg-[#0F2A4A] text-white'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-[#F6F3ED]'
+                  }`}
+                >
+                  Original file
                 </button>
                 <button
                   type="button"
@@ -795,33 +914,49 @@ export function ResumeViewerModal({
         {errorMsg && (
           <div
             role="alert"
-            className="mx-4 sm:mx-6 mt-3 flex items-center justify-between gap-2 px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md shrink-0"
+            className="mx-3.5 sm:mx-6 mt-2.5 flex items-start justify-between gap-2 px-3 py-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md shrink-0"
           >
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{errorMsg}</span>
+            <span className="inline-flex items-start gap-2 min-w-0">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="break-words leading-relaxed">{errorMsg}</span>
             </span>
-            <button
-              type="button"
-              onClick={() => setErrorMsg(null)}
-              aria-label="Dismiss error"
-              className="p-0.5 text-red-700 hover:text-red-900"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              {lastFailedLang && (
+                <button
+                  type="button"
+                  onClick={() => void handleSelectLanguage(lastFailedLang)}
+                  className="px-2 py-0.5 text-xs font-semibold text-red-800 bg-white border border-red-200 hover:bg-red-100 rounded-sm whitespace-nowrap"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setLastFailedLang(null);
+                }}
+                aria-label="Dismiss error"
+                className="p-0.5 text-red-700 hover:text-red-900"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         )}
 
         {/* Content */}
-        <div className="flex-1 min-h-0 p-4 sm:p-5 overflow-hidden">
+        <div className="flex-1 min-h-0 p-2.5 sm:p-5 overflow-hidden">
           {!resume || paneMode === 'file' ? (
-            renderOriginalPane()
+            <div className="h-full min-h-0 overflow-y-auto overscroll-contain">
+              {renderOriginalPane()}
+            </div>
           ) : paneMode === 'formatted' ? (
-            <div className="h-full max-w-3xl mx-auto">{renderFormattedPane()}</div>
+            <div className="h-full min-h-0 max-w-3xl mx-auto">{renderFormattedPane()}</div>
           ) : (
             <div className="h-full grid grid-cols-1 lg:grid-cols-2 gap-4 min-h-0">
-              <div className="min-h-0 h-full">{renderOriginalPane()}</div>
-              <div className="min-h-0 h-full">{renderFormattedPane()}</div>
+              <div className="min-h-0 h-full overflow-hidden">{renderOriginalPane()}</div>
+              <div className="min-h-0 h-full overflow-hidden">{renderFormattedPane()}</div>
             </div>
           )}
         </div>

@@ -380,7 +380,7 @@ export default function App() {
     try {
       const loaded = await loadResumeTranslations(resume.id, currentUid);
       setTranslationsByResume((prev) => {
-        const merged = { ...(prev[resume.id] ?? {}), ...loaded };
+        const merged = { ...loaded, ...(prev[resume.id] ?? {}) };
         const next = { ...prev, [resume.id]: merged };
         translationsByResumeRef.current = next;
         return next;
@@ -482,6 +482,7 @@ export default function App() {
           isLocalDraft: false,
         };
         resumesRef.current = [optimistic, ...resumesRef.current.filter((r) => r.id !== newId)];
+        setSavedResumes((prev) => [optimistic, ...prev.filter((r) => r.id !== newId)]);
         return { id: newId, isLocalDraft: false };
       }
       const draft: ResumeRecord = {
@@ -932,15 +933,6 @@ export default function App() {
         updatedAtMs: Date.now(),
       };
 
-      if (!resume.isLocalDraft && currentUser && currentUser.emailVerified) {
-        record = await saveResumeTranslation(
-          resume.id,
-          currentUser.uid,
-          lang,
-          response.translation
-        );
-      }
-
       setTranslationsByResume((prev) => {
         const next = {
           ...prev,
@@ -952,6 +944,31 @@ export default function App() {
         translationsByResumeRef.current = next;
         return next;
       });
+
+      if (!resume.isLocalDraft && currentUser && currentUser.emailVerified) {
+        try {
+          const saved = await saveResumeTranslation(
+            resume.id,
+            currentUser.uid,
+            lang,
+            response.translation
+          );
+          record = saved;
+          setTranslationsByResume((prev) => {
+            const next = {
+              ...prev,
+              [resume.id]: {
+                ...(prev[resume.id] ?? {}),
+                [lang]: saved,
+              },
+            };
+            translationsByResumeRef.current = next;
+            return next;
+          });
+        } catch (err) {
+          console.error('Failed to cache resume translation in Firestore:', err);
+        }
+      }
       recordAudit(
         'translate',
         resume.fullName,
@@ -1595,7 +1612,10 @@ export default function App() {
             />
           );
         }
-        const targetResume = allResumes.find((r) => r.id === viewerTarget.id) ?? null;
+        const targetResume =
+          allResumes.find((r) => r.id === viewerTarget.id) ??
+          resumesRef.current.find((r) => r.id === viewerTarget.id) ??
+          null;
         if (!targetResume) return null;
         return (
           <ResumeViewerModal
