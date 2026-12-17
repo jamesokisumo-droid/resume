@@ -108,6 +108,11 @@ async function requestJson<T>(
         'The resume parsing service could not be reached (404). Refresh the page and try uploading again. If you are viewing a shared or published link, republish or wait for the backend server to finish starting.'
       );
     }
+    if (res.status === 413) {
+      throw new Error(
+        'This file is too large for the server to accept. Please upload a file under 4 MB or compress it and try again.'
+      );
+    }
     if (res.status === 502 || res.status === 503) {
       throw new Error(
         'The server is waking up or temporarily unavailable. Please wait a moment and try again.'

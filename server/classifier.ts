@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type {
@@ -20,7 +21,12 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DATA_DIR = path.resolve(ROOT_DIR, 'data');
+const BUNDLED_DATA_DIRS = [
+  path.resolve(ROOT_DIR, 'data'),
+  path.resolve(process.cwd(), 'data'),
+];
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DATA_DIR = IS_VERCEL ? path.join(os.tmpdir(), 'docket-data') : BUNDLED_DATA_DIRS[0];
 const CACHE_DIR = path.resolve(DATA_DIR, 'hf-cache');
 const MODEL_FILE = path.resolve(DATA_DIR, 'trained-model.json');
 const HISTORY_FILE = path.resolve(DATA_DIR, 'training-history.json');
@@ -1010,11 +1016,29 @@ export function isTrainingActive(): boolean {
   return trainingInProgress;
 }
 
+async function readFirstExisting(filePaths: string[]): Promise<string> {
+  let lastErr: unknown;
+  const seen = new Set<string>();
+  for (const filePath of filePaths) {
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+    try {
+      return await fs.readFile(filePath, 'utf8');
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr ?? new Error('File not found.');
+}
+
 export async function initializeClassifierStore(): Promise<void> {
   if (initialized) return;
   initialized = true;
   try {
-    const raw = await fs.readFile(MODEL_FILE, 'utf8');
+    const raw = await readFirstExisting([
+      MODEL_FILE,
+      ...BUNDLED_DATA_DIRS.map((dir) => path.resolve(dir, 'trained-model.json')),
+    ]);
     const artifact = JSON.parse(raw) as PersistedModelArtifact;
     if (artifact && artifact.version === 1 && Array.isArray(artifact.vocab) && Array.isArray(artifact.classes)) {
       const vocabIndex = new Map<string, number>();
@@ -1052,7 +1076,10 @@ export async function initializeClassifierStore(): Promise<void> {
   }
 
   try {
-    const rawHist = await fs.readFile(HISTORY_FILE, 'utf8');
+    const rawHist = await readFirstExisting([
+      HISTORY_FILE,
+      ...BUNDLED_DATA_DIRS.map((dir) => path.resolve(dir, 'training-history.json')),
+    ]);
     const parsed = JSON.parse(rawHist);
     if (Array.isArray(parsed)) {
       trainingHistory = parsed.slice(0, MAX_HISTORY_ITEMS);
