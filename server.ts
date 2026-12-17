@@ -40,7 +40,12 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT) || 3000;
+const portArgIndex = process.argv.indexOf('--port');
+const cliPort = portArgIndex !== -1 ? Number(process.argv[portArgIndex + 1]) : NaN;
+const PORT =
+  (Number.isFinite(cliPort) && cliPort > 0 ? cliPort : 0) ||
+  Number(process.env.PORT) ||
+  3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const ai = new GoogleGenAI({
@@ -321,6 +326,63 @@ type ContentBlock =
   | { type: 'document'; mime_type: 'application/pdf'; data: string }
   | { type: 'image'; mime_type: 'image/png' | 'image/jpeg' | 'image/webp'; data: string };
 
+function getErrorStatus(err: unknown): number {
+  if (typeof err !== 'object' || err === null) return 0;
+  if ('statusCode' in err) return Number((err as { statusCode?: unknown }).statusCode) || 0;
+  if ('status' in err) return Number((err as { status?: unknown }).status) || 0;
+  return 0;
+}
+
+function getErrorCode(err: unknown): string {
+  if (typeof err !== 'object' || err === null) return '';
+  if ('code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code;
+  }
+  if ('cause' in err) {
+    const cause = (err as { cause?: unknown }).cause;
+    if (typeof cause === 'object' && cause !== null && 'code' in cause && typeof (cause as { code?: unknown }).code === 'string') {
+      return (cause as { code: string }).code;
+    }
+  }
+  return '';
+}
+
+function isTimeoutError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 408 || status === 504) return true;
+  const name = err instanceof Error ? err.name : '';
+  if (
+    name === 'APIConnectionTimeoutError' ||
+    name === 'ContinuationInterruptedError' ||
+    name === 'AbortError' ||
+    name === 'TimeoutError'
+  ) {
+    return true;
+  }
+  const code = getErrorCode(err);
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT'
+  ) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return msg.includes('timed out') || msg.includes('timeout');
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503) return true;
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'APIConnectionError') return true;
+  const code = getErrorCode(err);
+  return code === 'ECONNRESET' || code === 'ECONNREFUSED' || code === 'EPIPE' || code === 'UND_ERR_SOCKET';
+}
+
+const GEMINI_ATTEMPT_TIMEOUT_MS = 35000;
+
 async function callGeminiJson(
   systemInstruction: string,
   input: ContentBlock[],
@@ -334,34 +396,39 @@ async function callGeminiJson(
   }
 
   let lastError: unknown;
+  let timeoutRetries = 0;
   for (let attempt = 0; attempt < 3; attempt++) {
+    let safetyTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const interaction = await Promise.race([
-        ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
-          system_instruction: systemInstruction,
-          input,
-          store: false,
-          generation_config: {
-            thinking_level: 'low',
+        ai.interactions.create(
+          {
+            model: 'gemini-3.5-flash-lite',
+            system_instruction: systemInstruction,
+            input,
+            store: false,
+            generation_config: {
+              thinking_level: 'low',
+            },
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema,
+            },
           },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema,
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(
+          { timeout_ms: GEMINI_ATTEMPT_TIMEOUT_MS }
+        ),
+        new Promise<never>((_, reject) => {
+          safetyTimer = setTimeout(
             () =>
               reject(
                 Object.assign(new Error('The request timed out. Please try again.'), {
                   statusCode: 504,
                 })
               ),
-            40000
-          )
-        ),
+            GEMINI_ATTEMPT_TIMEOUT_MS + 3000
+          );
+        }),
       ]);
 
       const rawText = interaction.output_text?.trim();
@@ -377,19 +444,30 @@ async function callGeminiJson(
       return JSON.parse(cleaned);
     } catch (err: unknown) {
       lastError = err;
-      const status =
-        typeof err === 'object' && err !== null && 'status' in err
-          ? Number((err as { status?: unknown }).status)
-          : 0;
-      const isTransient = status === 429 || status === 503 || status === 500;
-      if (isTransient && attempt < 2) {
+      const timedOut = isTimeoutError(err);
+      if (timedOut && timeoutRetries < 1 && attempt < 2) {
+        timeoutRetries += 1;
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (!timedOut && isTransientNetworkError(err) && attempt < 2) {
         await new Promise((resolve) => setTimeout(resolve, 600 * Math.pow(2, attempt)));
         continue;
       }
       break;
+    } finally {
+      if (safetyTimer !== undefined) {
+        clearTimeout(safetyTimer);
+      }
     }
   }
 
+  if (isTimeoutError(lastError)) {
+    throw Object.assign(
+      new Error('The request timed out while parsing this document. Please try again.'),
+      { statusCode: 504 }
+    );
+  }
   throw lastError;
 }
 
@@ -444,9 +522,21 @@ function sendApiError(res: Response, err: unknown, fallback: string) {
     });
     return;
   }
+  if (!hasExplicitStatus && (status === 404 || message.includes('NOT_FOUND'))) {
+    res.status(404).json({
+      error: 'The parsing model or requested resource could not be found. Please try again shortly.',
+    });
+    return;
+  }
   if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({
       error: 'Gemini API rate limit reached. Please wait a moment and try again.',
+    });
+    return;
+  }
+  if (status === 504 || isTimeoutError(err)) {
+    res.status(504).json({
+      error: 'The request timed out while parsing this document. Please try again.',
     });
     return;
   }
@@ -630,11 +720,13 @@ async function startServer() {
 
       let blocks: ContentBlock[];
       if (validated.kind === 'pdf') {
+        const pdfStart = file.buffer.subarray(0, Math.min(file.buffer.length, 1024)).indexOf('%PDF-');
+        const pdfBuffer = pdfStart > 0 ? file.buffer.subarray(pdfStart) : file.buffer;
         blocks = [
           {
             type: 'document',
             mime_type: 'application/pdf',
-            data: file.buffer.toString('base64'),
+            data: pdfBuffer.toString('base64'),
           },
           {
             type: 'text',
@@ -833,13 +925,30 @@ async function startServer() {
     }
   });
 
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({ error: 'File exceeds the 10 MB upload limit.' });
         return;
       }
       res.status(400).json({ error: err.message });
+      return;
+    }
+    if (
+      err instanceof SyntaxError &&
+      'status' in err &&
+      Number((err as { status?: unknown }).status) === 400 &&
+      req.originalUrl.startsWith('/api')
+    ) {
+      res.status(400).json({ error: 'Invalid JSON request payload.' });
+      return;
+    }
+    if (req.originalUrl.startsWith('/api')) {
+      sendApiError(res, err, 'Internal server error.');
       return;
     }
     next(err);
@@ -851,11 +960,34 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && (req.path === '/' || req.accepts('html') === 'html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      }
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

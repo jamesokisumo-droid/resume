@@ -62,6 +62,38 @@ export const RESUME_LIMITS = {
   maxPastedText: 150000,
 } as const;
 
+export const SUPPORTED_RESUME_EXTENSIONS = [
+  '.pdf',
+  '.docx',
+  '.odt',
+  '.rtf',
+  '.html',
+  '.htm',
+  '.txt',
+  '.md',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+] as const;
+
+const SUPPORTED_EXT_SET = new Set<string>(SUPPORTED_RESUME_EXTENSIONS);
+const GENERIC_MOBILE_EXT_SET = new Set<string>(['.bin', '.tmp']);
+
+export function getUnsupportedFileExtensionError(fileName: string): string | null {
+  const base = (fileName || '').trim().split(/[\\/]/).pop() || '';
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === base.length - 1) {
+    // Allow extensionless filenames (common with mobile content:// pickers) so server magic-byte checks validate them.
+    return null;
+  }
+  const ext = base.slice(dotIndex).toLowerCase();
+  if (SUPPORTED_EXT_SET.has(ext) || GENERIC_MOBILE_EXT_SET.has(ext)) {
+    return null;
+  }
+  return `Unsupported file format (${ext}). Upload PDF, DOCX, ODT, RTF, HTML, TXT, MD, PNG, JPG, or WEBP.`;
+}
+
 export function cleanString(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value.replace(/\u0000/g, '').trim().slice(0, maxLen);

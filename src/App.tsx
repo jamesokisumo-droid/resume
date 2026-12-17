@@ -40,7 +40,7 @@ import {
   updateResumeProfile,
   updateResumeStage,
 } from './lib/resumesStore';
-import { RESUME_LIMITS } from './lib/validation';
+import { RESUME_LIMITS, getUnsupportedFileExtensionError } from './lib/validation';
 import type {
   AuditAction,
   AuditLogEntry,
@@ -754,6 +754,17 @@ export default function App() {
             fileSize: file.size,
             status: 'error',
             error: 'Exceeds the 10 MB upload limit.',
+          });
+          continue;
+        }
+        const extError = getUnsupportedFileExtensionError(file.name);
+        if (extError) {
+          newItems.push({
+            id,
+            fileName: file.name,
+            fileSize: file.size,
+            status: 'error',
+            error: extError,
           });
           continue;
         }

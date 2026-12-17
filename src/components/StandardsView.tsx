@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useId, useMemo, useState, type ChangeEvent, type DragEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -23,7 +23,7 @@ import {
   PARSE_MODE_SPECS,
   RESUME_SCHEMA_SPECS,
 } from '../lib/pipelineSchema';
-import { RESUME_LIMITS } from '../lib/validation';
+import { RESUME_LIMITS, getUnsupportedFileExtensionError } from '../lib/validation';
 import type {
   AtsExportFormat,
   AuditAction,
@@ -44,8 +44,6 @@ import {
 } from '../types/pipeline';
 import type { ResumeRecord } from '../types/resume';
 import { ReadinessSummary } from './ReadinessSummary';
-
-const ACCEPTED_EXTENSIONS = '.pdf,.docx,.odt,.rtf,.html,.htm,.txt,.md,.png,.jpg,.jpeg,.webp';
 
 type StandardsTab = 'check' | 'pipeline' | 'ats' | 'governance';
 
@@ -94,7 +92,8 @@ export function StandardsView({
   const [inspecting, setInspecting] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [report, setReport] = useState<DocumentReadinessReport | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputId = useId();
+  const allFilesInputId = useId();
 
   // ATS mapping state
   const [atsFormat, setAtsFormat] = useState<AtsExportFormat>('lever');
@@ -113,6 +112,11 @@ export function StandardsView({
     }
     if (file.size > RESUME_LIMITS.maxFileSize) {
       setInspectError('This file exceeds the 10 MB limit.');
+      return;
+    }
+    const extError = getUnsupportedFileExtensionError(file.name);
+    if (extError) {
+      setInspectError(extError);
       return;
     }
     setInspecting(true);
@@ -286,31 +290,57 @@ export function StandardsView({
                     : 'border-stone-300 bg-[#F7F4EE]/90 hover:border-stone-400'
                 }`}
               >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept={ACCEPTED_EXTENSIONS}
-                  onChange={handleFileChange}
-                  className="sr-only"
-                  aria-label="Choose a resume file to inspect"
-                />
-                <div className="mx-auto w-10 h-10 rounded-md bg-[#FBF5DF] border border-[#E6C96E] flex items-center justify-center text-[#B8860B]">
-                  <FileSearch className="w-5 h-5" aria-hidden="true" />
-                </div>
-                <p className="mt-3 text-sm font-semibold text-slate-900">
-                  {dragging ? 'Drop file to inspect' : 'Drop a resume file to check'}
-                </p>
-                <p className="mt-1 text-xs text-slate-500">
-                  PDF · DOCX · ODT · RTF · HTML · TXT · MD · PNG · JPG · WEBP · Up to 10 MB
-                </p>
-                <button
-                  type="button"
-                  disabled={inspecting}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-5 px-4 py-2 text-xs font-semibold text-white bg-[#0F2A4A] hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md disabled:opacity-50 transition-colors duration-150"
+                <label
+                  htmlFor={pdfInputId}
+                  className={`block ${inspecting ? 'pointer-events-none opacity-70' : 'cursor-pointer'}`}
                 >
-                  {inspecting ? 'Inspecting...' : 'Choose file'}
-                </button>
+                  <div className="mx-auto w-10 h-10 rounded-md bg-[#FBF5DF] border border-[#E6C96E] flex items-center justify-center text-[#B8860B]">
+                    <FileSearch className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <p className="mt-3 text-sm font-semibold text-slate-900">
+                    {dragging ? 'Drop file to inspect' : 'Drop or tap a resume file to check'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    PDF · DOCX · ODT · RTF · HTML · TXT · MD · PNG · JPG · WEBP · Up to 10 MB
+                  </p>
+                </label>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <label
+                    aria-disabled={inspecting}
+                    className={`relative overflow-hidden inline-flex items-center justify-center px-4 py-2 text-xs font-semibold text-white bg-[#0F2A4A] border border-transparent hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md transition-colors duration-150 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#0F2A4A] ${
+                      inspecting ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <span className="pointer-events-none">
+                      {inspecting ? 'Inspecting...' : 'Choose PDF'}
+                    </span>
+                    <input
+                      id={pdfInputId}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      disabled={inspecting}
+                      onChange={handleFileChange}
+                      className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer file:cursor-pointer"
+                      aria-label="Choose a PDF resume file to inspect"
+                    />
+                  </label>
+                  <label
+                    aria-disabled={inspecting}
+                    className={`relative overflow-hidden inline-flex items-center justify-center px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-stone-300 hover:bg-stone-50 active:bg-stone-100 rounded-md transition-colors duration-150 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#0F2A4A] ${
+                      inspecting ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <span className="pointer-events-none">All files</span>
+                    <input
+                      id={allFilesInputId}
+                      type="file"
+                      disabled={inspecting}
+                      onChange={handleFileChange}
+                      className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer file:cursor-pointer"
+                      aria-label="Choose any supported resume file to inspect"
+                    />
+                  </label>
+                </div>
               </div>
               <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
                 <input

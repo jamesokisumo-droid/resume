@@ -330,19 +330,29 @@ export function validateUploadedFile(
   buf: Buffer
 ): ValidatedFile | null {
   const ext = path.extname(fileName || '').toLowerCase();
+  const normalizedMime = (mimeType || '').split(';')[0].trim().toLowerCase();
+  const hasUnknownExt = !ext || ext === '.bin' || ext === '.tmp';
   if (!buf || buf.length === 0) return null;
 
-  if (
-    (ext === '.pdf' || mimeType === 'application/pdf') &&
-    hasPrefix(buf, [0x25, 0x50, 0x44, 0x46])
-  ) {
+  const isPdfMime =
+    normalizedMime === 'application/pdf' ||
+    normalizedMime === 'application/x-pdf' ||
+    normalizedMime === 'application/acrobat' ||
+    normalizedMime === 'application/vnd.pdf' ||
+    normalizedMime === 'text/pdf' ||
+    normalizedMime === 'text/x-pdf';
+  const hasPdfSignature = buf.subarray(0, Math.min(buf.length, 1024)).includes('%PDF-');
+
+  if ((ext === '.pdf' || isPdfMime || hasUnknownExt) && hasPdfSignature) {
     return { kind: 'pdf', mimeType: 'application/pdf', formatLabel: 'PDF' };
   }
 
   if (hasPrefix(buf, [0x50, 0x4b, 0x03, 0x04])) {
     if (
       ext === '.odt' ||
-      mimeType === 'application/vnd.oasis.opendocument.text'
+      normalizedMime === 'application/vnd.oasis.opendocument.text' ||
+      (hasUnknownExt &&
+        readZipTextEntry(buf, 'mimetype')?.trim() === 'application/vnd.oasis.opendocument.text')
     ) {
       return {
         kind: 'odt',
@@ -352,7 +362,9 @@ export function validateUploadedFile(
     }
     if (
       ext === '.docx' ||
-      mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      normalizedMime ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+      (hasUnknownExt && readZipTextEntry(buf, 'word/document.xml') !== null)
     ) {
       return {
         kind: 'docx',
@@ -363,38 +375,41 @@ export function validateUploadedFile(
   }
 
   if (
-    (ext === '.rtf' || mimeType === 'application/rtf' || mimeType === 'text/rtf') &&
+    (ext === '.rtf' ||
+      normalizedMime === 'application/rtf' ||
+      normalizedMime === 'text/rtf' ||
+      hasUnknownExt) &&
     hasPrefix(buf, [0x7b, 0x5c, 0x72, 0x74, 0x66])
   ) {
     return { kind: 'rtf', mimeType: 'application/rtf', formatLabel: 'RTF' };
   }
 
-  if (
-    ext === '.html' ||
-    ext === '.htm' ||
-    mimeType === 'text/html'
-  ) {
+  if (ext === '.html' || ext === '.htm' || normalizedMime === 'text/html') {
     const sample = buf.subarray(0, Math.min(buf.length, 4096));
     if (sample.includes(0x00)) return null;
     return { kind: 'html', mimeType: 'text/html', formatLabel: 'HTML' };
   }
 
   if (
-    (ext === '.png' || mimeType === 'image/png') &&
+    (ext === '.png' || normalizedMime === 'image/png' || hasUnknownExt) &&
     hasPrefix(buf, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   ) {
     return { kind: 'image', mimeType: 'image/png', formatLabel: 'PNG image' };
   }
 
   if (
-    (ext === '.jpg' || ext === '.jpeg' || mimeType === 'image/jpeg') &&
+    (ext === '.jpg' ||
+      ext === '.jpeg' ||
+      normalizedMime === 'image/jpeg' ||
+      normalizedMime === 'image/jpg' ||
+      hasUnknownExt) &&
     hasPrefix(buf, [0xff, 0xd8, 0xff])
   ) {
     return { kind: 'image', mimeType: 'image/jpeg', formatLabel: 'JPEG image' };
   }
 
   if (
-    (ext === '.webp' || mimeType === 'image/webp') &&
+    (ext === '.webp' || normalizedMime === 'image/webp' || hasUnknownExt) &&
     buf.length >= 12 &&
     hasPrefix(buf, [0x52, 0x49, 0x46, 0x46]) &&
     buf.subarray(8, 12).toString('ascii') === 'WEBP'
@@ -405,8 +420,8 @@ export function validateUploadedFile(
   if (
     ext === '.txt' ||
     ext === '.md' ||
-    mimeType === 'text/plain' ||
-    mimeType === 'text/markdown'
+    normalizedMime === 'text/plain' ||
+    normalizedMime === 'text/markdown'
   ) {
     const sample = buf.subarray(0, Math.min(buf.length, 4096));
     if (sample.includes(0x00)) return null;

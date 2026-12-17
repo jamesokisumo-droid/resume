@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { useId, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -37,8 +37,6 @@ import {
   REVIEW_STAGE_LABELS,
 } from '../types/resume';
 import { ReadinessSummary } from './ReadinessSummary';
-
-const ACCEPTED_EXTENSIONS = '.pdf,.docx,.odt,.rtf,.html,.htm,.txt,.md,.png,.jpg,.jpeg,.webp';
 
 const SHORT_MODE_LABELS: Record<ParseMode, string> = {
   hybrid: 'Hybrid',
@@ -93,7 +91,8 @@ export function UploadView({
   const [checkingText, setCheckingText] = useState(false);
   const [textReadiness, setTextReadiness] = useState<DocumentReadinessReport | null>(null);
   const [expandedQueueIds, setExpandedQueueIds] = useState<Record<string, boolean>>({});
-  const inputRef = useRef<HTMLInputElement>(null);
+  const pdfInputId = useId();
+  const allFilesInputId = useId();
   const complianceRef = useRef<HTMLInputElement>(null);
 
   const activeChannel = channelOverride ?? settings.defaultChannel;
@@ -111,7 +110,8 @@ export function UploadView({
   const requireCompliance = (): boolean => {
     if (settings.complianceAccepted) return true;
     setComplianceReminder(true);
-    complianceRef.current?.focus();
+    complianceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    complianceRef.current?.focus({ preventScroll: true });
     return false;
   };
 
@@ -196,17 +196,17 @@ export function UploadView({
   );
 
   return (
-    <div className="max-w-5xl mx-auto px-6 sm:px-8 py-8 sm:py-10 space-y-10">
+    <div className="max-w-5xl mx-auto px-4 sm:px-8 py-5 sm:py-10 space-y-8 sm:space-y-10">
       <section aria-labelledby="upload-heading">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 sm:gap-4">
           <div className="max-w-2xl">
             <h1
               id="upload-heading"
-              className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance"
+              className="text-xl sm:text-3xl font-bold tracking-tight text-slate-900 text-balance"
             >
               Parse a resume
             </h1>
-            <p className="mt-2 text-sm sm:text-base text-slate-600 leading-relaxed">
+            <p className="mt-1 sm:mt-2 text-xs sm:text-base text-slate-600 leading-relaxed">
               Upload one or more resumes to automatically extract categorized skills, work history,
               total experience, and structured candidate details.
             </p>
@@ -246,9 +246,9 @@ export function UploadView({
           </div>
         </div>
 
-        <div className="mt-5 border border-stone-200 rounded-md bg-white text-xs divide-y divide-stone-200">
-          <div className="flex flex-wrap items-center justify-between gap-4 py-3 px-4">
-            <div className="flex flex-wrap items-center gap-4">
+        <div className="mt-3 sm:mt-5 border border-stone-200 rounded-md bg-white text-xs divide-y divide-stone-200">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-4 py-2.5 sm:py-3 px-3 sm:px-4">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
               <label className="inline-flex items-center gap-2 text-slate-600">
                 <span className="font-medium text-slate-700 whitespace-nowrap">CV language</span>
                 <select
@@ -441,58 +441,86 @@ export function UploadView({
           )}
         </div>
 
-        <div className="mt-4">
+        <div className="mt-3 sm:mt-4">
           {mode === 'file' ? (
             <div
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              className={`rounded-lg border border-dashed px-6 py-14 sm:py-16 text-center transition-colors duration-150 ${
+              className={`rounded-lg border border-dashed px-4 sm:px-6 py-7 sm:py-16 text-center transition-colors duration-150 ${
                 dragging
                   ? 'border-[#0F2A4A] bg-[#0F2A4A]/5'
                   : 'border-stone-300 bg-[#F7F4EE]/90 hover:border-stone-400'
               }`}
             >
-              <input
-                ref={inputRef}
-                type="file"
-                accept={ACCEPTED_EXTENSIONS}
-                multiple
-                onChange={handleFileChange}
-                className="sr-only"
-                aria-label="Choose resume files"
-              />
-              <div className="mx-auto w-10 h-10 rounded-md bg-[#FBF5DF] border border-[#E6C96E] flex items-center justify-center text-[#B8860B]">
-                <Upload className="w-5 h-5" aria-hidden="true" />
-              </div>
-              <p className="mt-4 text-base font-semibold text-slate-900">
-                {dragging ? 'Drop resumes to start parsing' : 'Drop resume files here'}
-              </p>
-              <p className="mt-1.5 text-xs text-slate-500">
-                PDF · DOCX · ODT · RTF · HTML · TXT · MD · PNG · JPG · WEBP · Up to 10 MB
-              </p>
-              <div className="mt-6 flex flex-wrap items-center justify-center gap-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!requireCompliance()) return;
-                    inputRef.current?.click();
-                  }}
-                  className="px-5 py-2.5 text-sm font-semibold text-white bg-[#0F2A4A] hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md transition-colors duration-150 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2A4A]"
-                >
-                  Choose files
-                </button>
+              <label
+                htmlFor={pdfInputId}
+                onClick={(e) => {
+                  if (!requireCompliance()) {
+                    e.preventDefault();
+                  }
+                }}
+                className="block cursor-pointer"
+              >
+                <div className="mx-auto w-10 h-10 rounded-md bg-[#FBF5DF] border border-[#E6C96E] flex items-center justify-center text-[#B8860B]">
+                  <Upload className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <p className="mt-3 sm:mt-4 text-base font-semibold text-slate-900">
+                  {dragging ? 'Drop resumes to start parsing' : 'Drop or tap to upload a resume'}
+                </p>
+                <p className="mt-1 sm:mt-1.5 text-xs text-slate-500">
+                  PDF · DOCX · ODT · RTF · HTML · TXT · MD · PNG · JPG · WEBP · Up to 10 MB
+                </p>
+              </label>
+              <div className="mt-4 sm:mt-6 flex flex-wrap items-center justify-center gap-3">
+                <label className="relative overflow-hidden inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#0F2A4A] border border-transparent hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md transition-colors duration-150 whitespace-nowrap cursor-pointer focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#0F2A4A]">
+                  <span className="pointer-events-none">Choose PDF</span>
+                  <input
+                    id={pdfInputId}
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onClick={(e) => {
+                      if (!requireCompliance()) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onChange={handleFileChange}
+                    className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer file:cursor-pointer"
+                    aria-label="Choose a PDF resume file"
+                  />
+                </label>
+                <label className="relative overflow-hidden inline-flex items-center justify-center px-4 py-2.5 text-sm font-medium text-slate-800 bg-white border border-stone-300 hover:bg-stone-50 active:bg-stone-100 rounded-md transition-colors duration-150 whitespace-nowrap cursor-pointer focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#0F2A4A]">
+                  <span className="pointer-events-none">All files</span>
+                  <input
+                    id={allFilesInputId}
+                    type="file"
+                    multiple
+                    onClick={(e) => {
+                      if (!requireCompliance()) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onChange={handleFileChange}
+                    className="absolute inset-0 z-10 w-full h-full opacity-0 cursor-pointer file:cursor-pointer"
+                    aria-label="Choose resume files of any supported format"
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => {
                     setMode('text');
                     handleLoadSample();
                   }}
-                  className="text-sm font-medium text-slate-700 hover:text-[#0F2A4A] underline underline-offset-4 transition-colors duration-150 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2A4A] rounded-sm"
+                  className="text-sm font-medium text-slate-700 hover:text-[#0F2A4A] underline underline-offset-4 transition-colors duration-150 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2A4A] rounded-sm px-1"
                 >
                   Try with sample resume
                 </button>
               </div>
+              {complianceReminder && !settings.complianceAccepted && (
+                <p className="mt-3 text-xs font-medium text-red-700" role="alert">
+                  Confirm the authorization checkbox above before choosing files.
+                </p>
+              )}
             </div>
           ) : (
             <form
