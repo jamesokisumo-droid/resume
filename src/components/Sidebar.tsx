@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   BarChart3,
+  Download,
   FileText,
   Layers,
   LayoutDashboard,
@@ -13,7 +14,14 @@ import {
 } from 'lucide-react';
 import { getInitials } from '../lib/format';
 
-export type NavTab = 'dashboard' | 'upload' | 'resumes' | 'skills' | 'model' | 'standards';
+export type NavTab =
+  | 'dashboard'
+  | 'upload'
+  | 'resumes'
+  | 'downloads'
+  | 'skills'
+  | 'model'
+  | 'standards';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -48,6 +56,7 @@ export function Sidebar({
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'upload', label: 'Upload', icon: Upload },
     { id: 'resumes', label: 'Resumes', icon: FileText, count: resumeCount },
+    { id: 'downloads', label: 'Downloads', icon: Download },
     { id: 'skills', label: 'Skills', icon: Layers, count: skillCount },
     { id: 'model', label: 'Model', icon: BarChart3 },
     { id: 'standards', label: 'Standards', icon: ShieldCheck },

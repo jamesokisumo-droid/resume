@@ -3879,7 +3879,22 @@ ${JSON.stringify({
 
 // server/vercelEntry.ts
 var app = createApiApp();
-var vercelEntry_default = app;
+function handler(req, res) {
+  const url = req.url || "/";
+  if (process.env.VERCEL && (url === "/api" || url.startsWith("/api?") || url === "/api/index" || url.startsWith("/api/index?"))) {
+    const raw = req.headers["x-now-route-matches"];
+    const header = Array.isArray(raw) ? raw[0] : raw;
+    if (header) {
+      const subPath = new URLSearchParams(header).get("1");
+      if (subPath && !subPath.includes("..")) {
+        const qIdx = url.indexOf("?");
+        const query = qIdx >= 0 ? url.slice(qIdx) : "";
+        req.url = `/api/${subPath.replace(/^\/+/, "")}${query}`;
+      }
+    }
+  }
+  return app(req, res);
+}
 export {
-  vercelEntry_default as default
+  handler as default
 };

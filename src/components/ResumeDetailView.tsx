@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
   Globe,
   Loader2,
   Pencil,
@@ -34,11 +35,12 @@ import {
   REVIEW_STAGES,
   REVIEW_STAGE_LABELS,
   SKILL_CATEGORIES,
-  SUPPORTED_LANGUAGES,
 } from '../types/resume';
 import type { ModelPredictionResponse } from '../types/model';
 import { buildResumeClassificationText } from './ModelTrainingView';
 import { ResumeEditForm } from './ResumeEditForm';
+
+const DETAIL_LANGUAGES: readonly SupportedLanguage[] = ['en', 'fr', 'es'];
 
 interface ResumeDetailViewProps {
   resume: ResumeRecord;
@@ -55,6 +57,7 @@ interface ResumeDetailViewProps {
   onDelete: (id: string) => Promise<void>;
   onSaveDraft: (resume: ResumeRecord) => Promise<void>;
   onFilterBySkill: (skillName: string) => void;
+  onViewUploaded: () => void;
   activeModelId: string | null;
   onOpenModel: () => void;
 }
@@ -74,6 +77,7 @@ export function ResumeDetailView({
   onDelete,
   onSaveDraft,
   onFilterBySkill,
+  onViewUploaded,
   activeModelId,
   onOpenModel,
 }: ResumeDetailViewProps) {
@@ -374,6 +378,9 @@ export function ResumeDetailView({
               className="inline-flex items-center gap-1 p-1 bg-[#EFECE6] rounded-md"
             >
               <Globe className="w-3.5 h-3.5 text-[#966C08] mx-1 shrink-0" aria-hidden="true" />
+              <span className="text-xs font-medium text-slate-600 pr-1 whitespace-nowrap">
+                Translate
+              </span>
               {resume.contentLanguage === 'other' && (
                 <button
                   type="button"
@@ -389,7 +396,7 @@ export function ResumeDetailView({
                   Original
                 </button>
               )}
-              {SUPPORTED_LANGUAGES.map((lang) => {
+              {DETAIL_LANGUAGES.map((lang) => {
                 const isSelected = activeLanguage === lang && !translatingTo;
                 const isBusy = translatingTo === lang;
                 return (
@@ -439,7 +446,16 @@ export function ResumeDetailView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onViewUploaded}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F2A4A] hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md whitespace-nowrap transition-colors duration-150"
+            >
+              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+              View resume
+            </button>
+
             <button
               type="button"
               onClick={() => {

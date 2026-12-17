@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Eye,
   Loader2,
   SlidersHorizontal,
   Upload,
@@ -51,6 +52,9 @@ interface UploadViewProps {
   onParseText: (text: string, label: string, options: ParseOptions) => void;
   onClearCompletedQueue: () => void;
   onOpenResume: (id: string) => void;
+  onViewResume: (id: string) => void;
+  onViewQueueFile?: (queueId: string) => void;
+  availableQueueFileIds?: Set<string>;
   onViewAllResumes: () => void;
   isSignedIn: boolean;
   onSignIn: () => void;
@@ -68,6 +72,9 @@ export function UploadView({
   onParseText,
   onClearCompletedQueue,
   onOpenResume,
+  onViewResume,
+  onViewQueueFile,
+  availableQueueFileIds,
   onViewAllResumes,
   isSignedIn,
   onSignIn,
@@ -808,8 +815,32 @@ export function UploadView({
                       )}
                     </div>
 
+                    {item.status !== 'done' &&
+                      item.status !== 'duplicate' &&
+                      onViewQueueFile &&
+                      availableQueueFileIds?.has(item.id) && (
+                        <button
+                          type="button"
+                          onClick={() => onViewQueueFile(item.id)}
+                          className="self-start sm:self-center ml-6 sm:ml-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0F2A4A] bg-white border border-stone-300 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#0F2A4A]"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                          View file
+                        </button>
+                      )}
+
                     {item.status === 'duplicate' && (
                       <div className="self-start sm:self-center ml-6 sm:ml-0 flex flex-wrap items-center gap-2 shrink-0">
+                        {onViewQueueFile && availableQueueFileIds?.has(item.id) && (
+                          <button
+                            type="button"
+                            onClick={() => onViewQueueFile(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#0F2A4A] bg-white border border-stone-300 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                            View
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onResolveDuplicate(item.id, 'skip')}
@@ -835,14 +866,24 @@ export function UploadView({
                     )}
 
                     {item.status === 'done' && item.resumeId && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenResume(item.resumeId!)}
-                        className="self-start sm:self-center ml-6 sm:ml-0 inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F2A4A] hover:text-[#163B66] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#0F2A4A] rounded-sm"
-                      >
-                        Open profile
-                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="self-start sm:self-center ml-6 sm:ml-0 flex flex-wrap items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onViewResume(item.resumeId!)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F2A4A] hover:bg-[#163B66] active:bg-[#0A1D33] rounded-md whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F2A4A]"
+                        >
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          View &amp; translate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenResume(item.resumeId!)}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F2A4A] hover:text-[#163B66] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#0F2A4A] rounded-sm"
+                        >
+                          Open profile
+                          <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -883,7 +924,8 @@ export function UploadView({
                   <th className="py-2.5 px-4 font-semibold">Top skills</th>
                   <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Language</th>
                   <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Stage</th>
-                  <th className="py-2.5 pl-4 pr-2 font-semibold text-right whitespace-nowrap">Added</th>
+                  <th className="py-2.5 px-4 font-semibold text-right whitespace-nowrap">Added</th>
+                  <th className="py-2.5 pl-4 pr-2 font-semibold text-right whitespace-nowrap">Resume</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-200/80 text-sm">
@@ -939,8 +981,21 @@ export function UploadView({
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
                         {REVIEW_STAGE_LABELS[r.reviewStage]}
                       </td>
-                      <td className="py-3 pl-4 pr-2 text-right font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
+                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
                         {formatShortDate(r.createdAtMs)}
+                      </td>
+                      <td className="py-3 pl-4 pr-2 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onViewResume(r.id);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#0F2A4A] bg-white border border-stone-200 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                          View
+                        </button>
                       </td>
                     </tr>
                   );

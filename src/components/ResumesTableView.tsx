@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Upload, X } from 'lucide-react';
+import { Eye, Search, Upload, X } from 'lucide-react';
 import { formatShortDate, formatYears } from '../lib/format';
 import type { ResumeRecord, ReviewStage, SupportedLanguage } from '../types/resume';
 import {
@@ -17,6 +17,7 @@ interface ResumesTableViewProps {
   initialStageFilter?: 'all' | ReviewStage;
   onClearSkillFilter: () => void;
   onOpenResume: (id: string) => void;
+  onViewResume: (id: string) => void;
   onGoToUpload: () => void;
   isSignedIn: boolean;
   onSignIn: () => void;
@@ -38,6 +39,7 @@ export function ResumesTableView({
   initialStageFilter = 'all',
   onClearSkillFilter,
   onOpenResume,
+  onViewResume,
   onGoToUpload,
   isSignedIn,
   onSignIn,
@@ -300,7 +302,8 @@ export function ResumesTableView({
               <th className="py-2.5 px-4 font-semibold">Latest company</th>
               <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Language</th>
               <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Stage</th>
-              <th className="py-2.5 pl-4 pr-3 font-semibold text-right whitespace-nowrap">Added</th>
+              <th className="py-2.5 px-4 font-semibold text-right whitespace-nowrap">Added</th>
+              <th className="py-2.5 pl-4 pr-3 font-semibold text-right whitespace-nowrap">Resume</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200/80 text-sm">
@@ -326,14 +329,17 @@ export function ResumesTableView({
                   <td className="py-3 px-4">
                     <div className="h-3.5 w-16 bg-[#EFECE6] rounded animate-pulse" />
                   </td>
-                  <td className="py-3 pl-4 pr-3">
+                  <td className="py-3 px-4">
                     <div className="h-3.5 w-20 ml-auto bg-[#EFECE6] rounded animate-pulse" />
+                  </td>
+                  <td className="py-3 pl-4 pr-3">
+                    <div className="h-6 w-16 ml-auto bg-[#EFECE6] rounded animate-pulse" />
                   </td>
                 </tr>
               ))
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-16 px-4 text-center">
+                <td colSpan={8} className="py-16 px-4 text-center">
                   <p className="text-sm font-semibold text-slate-900">
                     {hasFilters ? 'No resumes match your filters' : 'No resumes uploaded yet'}
                   </p>
@@ -421,8 +427,21 @@ export function ResumesTableView({
                     <td className={`py-3 px-4 text-xs whitespace-nowrap ${STAGE_TEXT_COLORS[r.reviewStage]}`}>
                       {REVIEW_STAGE_LABELS[r.reviewStage]}
                     </td>
-                    <td className="py-3 pl-4 pr-3 text-right font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
+                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap">
                       {formatShortDate(r.createdAtMs)}
+                    </td>
+                    <td className="py-3 pl-4 pr-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onViewResume(r.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#0F2A4A] bg-white border border-stone-200 hover:bg-[#F5F2EC] rounded-md whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-[#B8860B]" aria-hidden="true" />
+                        View
+                      </button>
                     </td>
                   </tr>
                 );

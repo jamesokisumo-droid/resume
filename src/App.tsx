@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, reload, sendEmailVerification, signOut, type User } from 'firebase/auth';
 import { AlertCircle, ChevronRight, Download, Loader2, Menu, Upload, X } from 'lucide-react';
 import { DashboardView } from './components/DashboardView';
+import { DownloadsView } from './components/DownloadsView';
 import { LoginPage } from './components/LoginPage';
 import { ModelTrainingView } from './components/ModelTrainingView';
 import { ResumeDetailView } from './components/ResumeDetailView';
+import { ResumeViewerModal } from './components/ResumeViewerModal';
 import { ResumesTableView } from './components/ResumesTableView';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { SkillsIndexView } from './components/SkillsIndexView';
@@ -27,7 +29,7 @@ import {
   saveLocalAuditLogs,
   savePipelineSettings,
 } from './lib/auditLog';
-import { downloadResumeJson, downloadResumesCsv } from './lib/export';
+import { applyTranslationToResume, downloadResumeJson, downloadResumesCsv } from './lib/export';
 import { auth } from './lib/firebase';
 import {
   clearResumeTranslations,
@@ -40,6 +42,13 @@ import {
   updateResumeProfile,
   updateResumeStage,
 } from './lib/resumesStore';
+import {
+  deleteUploadedFile,
+  listUploadedFileIds,
+  moveUploadedFile,
+  saveUploadedFile,
+  type StoredUploadedFile,
+} from './lib/uploadedFilesStore';
 import { RESUME_LIMITS, getUnsupportedFileExtensionError } from './lib/validation';
 import type {
   AuditAction,
@@ -77,6 +86,9 @@ function makeClientId(prefix: string): string {
 }
 
 type TranslationMap = Partial<Record<SupportedLanguage, ResumeTranslation>>;
+type ViewerTarget =
+  | { kind: 'resume'; id: string; initialLanguage?: DetectedLanguage }
+  | { kind: 'queue'; file: StoredUploadedFile };
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -113,12 +125,20 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
 
+  const [availableFileIds, setAvailableFileIds] = useState<Set<string>>(() => new Set());
+  const [availableQueueFileIds, setAvailableQueueFileIds] = useState<Set<string>>(() => new Set());
+  const [storedFileVersion, setStoredFileVersion] = useState(0);
+  const [viewerTarget, setViewerTarget] = useState<ViewerTarget | null>(null);
+
   const userRef = useRef<User | null>(null);
   userRef.current = user;
   const settingsRef = useRef<PipelineSettings>(settings);
   settingsRef.current = settings;
   const queueRef = useRef<UploadQueueItem[]>(queue);
   queueRef.current = queue;
+  const queueFilesRef = useRef<Map<string, StoredUploadedFile>>(new Map());
+  const translationsByResumeRef = useRef<Record<string, TranslationMap>>(translationsByResume);
+  translationsByResumeRef.current = translationsByResume;
   const resumesRef = useRef<ResumeRecord[]>([]);
   const updateProfileRef = useRef<
     ((id: string, data: ParsedResumeData, opts?: { skipAudit?: boolean }) => Promise<void>) | null
@@ -161,6 +181,16 @@ export default function App() {
     if (!authReady || (!user && !guestMode)) return;
     void refreshModelStatus();
   }, [authReady, user, guestMode, refreshModelStatus]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listUploadedFileIds().then((ids) => {
+      if (!cancelled) setAvailableFileIds(ids);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const recordAudit = useCallback(
     (
@@ -341,53 +371,38 @@ export default function App() {
     setTranslationError(null);
   }, [selectedId, selectedContentLang]);
 
-  useEffect(() => {
-    if (!selectedId || selectedIsDraft || !uid) return;
-    const cacheKey = `${uid}:${selectedId}`;
+  const ensureTranslationsLoaded = useCallback(async (resume: ResumeRecord): Promise<void> => {
+    const currentUid = userRef.current?.uid ?? null;
+    if (resume.isLocalDraft || !currentUid) return;
+    const cacheKey = `${currentUid}:${resume.id}`;
     if (loadedTranslationsRef.current.has(cacheKey)) return;
     loadedTranslationsRef.current.add(cacheKey);
-
-    let cancelled = false;
-    void loadResumeTranslations(selectedId, uid)
-      .then((loaded) => {
-        if (cancelled) return;
-        setTranslationsByResume((prev) => ({
-          ...prev,
-          [selectedId]: { ...(prev[selectedId] ?? {}), ...loaded },
-        }));
-      })
-      .catch((err) => {
-        loadedTranslationsRef.current.delete(cacheKey);
-        if (!cancelled) {
-          console.error(err);
-        }
+    try {
+      const loaded = await loadResumeTranslations(resume.id, currentUid);
+      setTranslationsByResume((prev) => {
+        const merged = { ...(prev[resume.id] ?? {}), ...loaded };
+        const next = { ...prev, [resume.id]: merged };
+        translationsByResumeRef.current = next;
+        return next;
       });
+    } catch (err) {
+      loadedTranslationsRef.current.delete(cacheKey);
+      console.error(err);
+    }
+  }, []);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedId, selectedIsDraft, uid]);
+  useEffect(() => {
+    if (!selectedResume || selectedIsDraft || !uid) return;
+    void ensureTranslationsLoaded(selectedResume);
+  }, [selectedId, selectedIsDraft, uid, selectedResume, ensureTranslationsLoaded]);
 
   const displayedSelectedResume = useMemo(() => {
     if (!selectedResume) return null;
-    if (activeLanguage === selectedResume.contentLanguage || activeLanguage === 'other') {
-      return selectedResume;
-    }
-    const cached = translationsByResume[selectedResume.id]?.[activeLanguage];
-    if (!cached) return selectedResume;
-    return {
-      ...selectedResume,
-      headline: cached.headline,
-      location: cached.location,
-      summary: cached.summary,
-      skills: cached.skills,
-      skillNames: cached.skillNames,
-      experience: cached.experience,
-      education: cached.education,
-      certifications: cached.certifications,
-      spokenLanguages: cached.spokenLanguages,
-      contentLanguage: cached.language,
-    };
+    return applyTranslationToResume(
+      selectedResume,
+      activeLanguage,
+      translationsByResume[selectedResume.id]
+    );
   }, [selectedResume, activeLanguage, translationsByResume]);
 
   const handleOpenLogin = useCallback(() => {
@@ -489,11 +504,26 @@ export default function App() {
     []
   );
 
+  const persistSourceBlobForResume = useCallback(
+    async (resumeId: string, blob: Blob, meta: { fileName: string; mimeType: string }) => {
+      await saveUploadedFile(resumeId, blob, meta);
+      setAvailableFileIds((prev) => {
+        if (prev.has(resumeId)) return prev;
+        const next = new Set(prev);
+        next.add(resumeId);
+        return next;
+      });
+      setStoredFileVersion((v) => v + 1);
+    },
+    []
+  );
+
   const processSingleJob = useCallback(
     async (
       queueId: string,
       options: ParseOptions,
-      executor: () => Promise<ParseApiResponse>
+      executor: () => Promise<ParseApiResponse>,
+      sourceBlob?: Blob
     ) => {
       updateQueueItem(queueId, { status: 'parsing' });
       const channel = options.channel ?? settingsRef.current.defaultChannel;
@@ -562,6 +592,12 @@ export default function App() {
           }
           updateQueueItem(queueId, { status: 'saving', candidateName: parsed.fullName });
           await updateProfileRef.current?.(duplicate.match.id, parsed, { skipAudit: true });
+          if (sourceBlob) {
+            await persistSourceBlobForResume(duplicate.match.id, sourceBlob, {
+              fileName: source.fileName,
+              mimeType: source.mimeType,
+            });
+          }
           resumesRef.current = resumesRef.current.map((r) =>
             r.id === duplicate.match.id ? { ...r, ...parsed, updatedAtMs: Date.now() } : r
           );
@@ -591,6 +627,12 @@ export default function App() {
 
         updateQueueItem(queueId, { status: 'saving', candidateName: parsed.fullName });
         const saved = await storeParsedResult(parsed, source);
+        if (sourceBlob) {
+          await persistSourceBlobForResume(saved.id, sourceBlob, {
+            fileName: source.fileName,
+            mimeType: source.mimeType,
+          });
+        }
         updateQueueItem(queueId, {
           status: 'done',
           resumeId: saved.id,
@@ -617,7 +659,7 @@ export default function App() {
         updateQueueItem(queueId, { status: 'error', error: message });
       }
     },
-    [recordAudit, storeParsedResult, updateQueueItem]
+    [persistSourceBlobForResume, recordAudit, storeParsedResult, updateQueueItem]
   );
 
   const handleResolveDuplicate = useCallback(
@@ -662,6 +704,13 @@ export default function App() {
         updateQueueItem(queueId, { status: 'saving' });
         try {
           await updateProfileRef.current?.(item.duplicateOfId, parsed, { skipAudit: true });
+          const pendingFile = queueFilesRef.current.get(queueId);
+          if (pendingFile) {
+            await persistSourceBlobForResume(item.duplicateOfId, pendingFile.blob, {
+              fileName: source.fileName,
+              mimeType: source.mimeType,
+            });
+          }
           resumesRef.current = resumesRef.current.map((r) =>
             r.id === item.duplicateOfId ? { ...r, ...parsed, updatedAtMs: Date.now() } : r
           );
@@ -692,6 +741,13 @@ export default function App() {
       updateQueueItem(queueId, { status: 'saving' });
       try {
         const saved = await storeParsedResult(parsed, source);
+        const pendingFile = queueFilesRef.current.get(queueId);
+        if (pendingFile) {
+          await persistSourceBlobForResume(saved.id, pendingFile.blob, {
+            fileName: source.fileName,
+            mimeType: source.mimeType,
+          });
+        }
         updateQueueItem(queueId, {
           status: 'done',
           resumeId: saved.id,
@@ -713,7 +769,7 @@ export default function App() {
         });
       }
     },
-    [recordAudit, storeParsedResult, updateQueueItem]
+    [persistSourceBlobForResume, recordAudit, storeParsedResult, updateQueueItem]
   );
 
   const handleCheckText = useCallback(
@@ -775,14 +831,30 @@ export default function App() {
           status: 'queued',
           targetLanguage: options.targetLanguage,
         });
+        queueFilesRef.current.set(id, {
+          id,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          fileSize: file.size,
+          blob: file,
+          savedAtMs: Date.now(),
+        });
         jobs.push({ id, file });
       }
 
+      if (jobs.length > 0) {
+        setAvailableQueueFileIds(new Set(queueFilesRef.current.keys()));
+      }
       setQueue((prev) => [...newItems, ...prev]);
 
       void (async () => {
         for (const job of jobs) {
-          await processSingleJob(job.id, options, () => parseResumeFile(job.file, options));
+          await processSingleJob(
+            job.id,
+            options,
+            () => parseResumeFile(job.file, options),
+            job.file
+          );
         }
       })();
     },
@@ -793,25 +865,102 @@ export default function App() {
     (text: string, label: string, options: ParseOptions) => {
       setBannerError(null);
       const id = makeClientId('job');
-      const size = new Blob([text]).size;
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      queueFilesRef.current.set(id, {
+        id,
+        fileName: label,
+        mimeType: 'text/plain',
+        fileSize: blob.size,
+        blob,
+        savedAtMs: Date.now(),
+      });
+      setAvailableQueueFileIds(new Set(queueFilesRef.current.keys()));
       setQueue((prev) => [
         {
           id,
           fileName: label,
-          fileSize: size,
+          fileSize: blob.size,
           status: 'queued',
           targetLanguage: options.targetLanguage,
         },
         ...prev,
       ]);
-      void processSingleJob(id, options, () => parseResumeText(text, label, options));
+      void processSingleJob(id, options, () => parseResumeText(text, label, options), blob);
     },
     [processSingleJob]
   );
 
   const handleClearCompletedQueue = useCallback(() => {
+    for (const item of queueRef.current) {
+      if (item.status === 'done' || item.status === 'error') {
+        queueFilesRef.current.delete(item.id);
+      }
+    }
+    setAvailableQueueFileIds(new Set(queueFilesRef.current.keys()));
     setQueue((prev) => prev.filter((item) => item.status !== 'done' && item.status !== 'error'));
   }, []);
+
+  const ensureResumeTranslation = useCallback(
+    async (resume: ResumeRecord, lang: SupportedLanguage): Promise<ResumeTranslation | null> => {
+      if (lang === resume.contentLanguage) return null;
+
+      await ensureTranslationsLoaded(resume);
+      const existing = translationsByResumeRef.current[resume.id]?.[lang];
+      if (existing) return existing;
+
+      const response = await translateResume(
+        {
+          headline: resume.headline,
+          location: resume.location,
+          summary: resume.summary,
+          skills: resume.skills,
+          skillNames: resume.skillNames,
+          experience: resume.experience,
+          education: resume.education,
+          certifications: resume.certifications,
+          spokenLanguages: resume.spokenLanguages,
+        },
+        lang,
+        resume.contentLanguage
+      );
+
+      const currentUser = userRef.current;
+      let record: ResumeTranslation = {
+        language: lang,
+        ownerId: currentUser?.uid ?? 'local',
+        ...response.translation,
+        updatedAtMs: Date.now(),
+      };
+
+      if (!resume.isLocalDraft && currentUser && currentUser.emailVerified) {
+        record = await saveResumeTranslation(
+          resume.id,
+          currentUser.uid,
+          lang,
+          response.translation
+        );
+      }
+
+      setTranslationsByResume((prev) => {
+        const next = {
+          ...prev,
+          [resume.id]: {
+            ...(prev[resume.id] ?? {}),
+            [lang]: record,
+          },
+        };
+        translationsByResumeRef.current = next;
+        return next;
+      });
+      recordAudit(
+        'translate',
+        resume.fullName,
+        `Translated from ${LANGUAGE_LABELS[resume.contentLanguage]} to ${LANGUAGE_LABELS[lang]}`
+      );
+      return record;
+    },
+    [ensureTranslationsLoaded, recordAudit]
+  );
 
   const handleSelectLanguage = useCallback(
     async (lang: DetectedLanguage) => {
@@ -823,62 +972,16 @@ export default function App() {
         return;
       }
 
-      const existing = translationsByResume[selectedResume.id]?.[lang];
+      const existing = translationsByResumeRef.current[selectedResume.id]?.[lang];
       if (existing) {
         setActiveLanguage(lang);
         return;
       }
 
       setTranslatingTo(lang);
-      const targetResumeId = selectedResume.id;
-      const isDraft = Boolean(selectedResume.isLocalDraft);
       try {
-        const response = await translateResume(
-          {
-            headline: selectedResume.headline,
-            location: selectedResume.location,
-            summary: selectedResume.summary,
-            skills: selectedResume.skills,
-            skillNames: selectedResume.skillNames,
-            experience: selectedResume.experience,
-            education: selectedResume.education,
-            certifications: selectedResume.certifications,
-            spokenLanguages: selectedResume.spokenLanguages,
-          },
-          lang,
-          selectedResume.contentLanguage
-        );
-
-        let record: ResumeTranslation = {
-          language: lang,
-          ownerId: uid ?? 'local',
-          ...response.translation,
-          updatedAtMs: Date.now(),
-        };
-
-        const currentUser = userRef.current;
-        if (!isDraft && currentUser && currentUser.emailVerified) {
-          record = await saveResumeTranslation(
-            targetResumeId,
-            currentUser.uid,
-            lang,
-            response.translation
-          );
-        }
-
-        setTranslationsByResume((prev) => ({
-          ...prev,
-          [targetResumeId]: {
-            ...(prev[targetResumeId] ?? {}),
-            [lang]: record,
-          },
-        }));
+        await ensureResumeTranslation(selectedResume, lang);
         setActiveLanguage(lang);
-        recordAudit(
-          'translate',
-          selectedResume.fullName,
-          `Translated from ${LANGUAGE_LABELS[selectedResume.contentLanguage]} to ${LANGUAGE_LABELS[lang]}`
-        );
       } catch (err) {
         setTranslationError(
           err instanceof Error ? err.message : 'Unable to translate this CV right now.'
@@ -887,7 +990,33 @@ export default function App() {
         setTranslatingTo(null);
       }
     },
-    [recordAudit, selectedResume, translationsByResume, uid]
+    [ensureResumeTranslation, selectedResume]
+  );
+
+  const handleViewResume = useCallback((id: string, initialLanguage?: DetectedLanguage) => {
+    setViewerTarget({ kind: 'resume', id, initialLanguage });
+  }, []);
+
+  const handleViewQueueFile = useCallback((queueId: string) => {
+    const file = queueFilesRef.current.get(queueId);
+    if (!file) return;
+    setViewerTarget({ kind: 'queue', file });
+  }, []);
+
+  const handleAttachOriginalFile = useCallback(
+    async (resumeId: string, file: File) => {
+      if (file.size === 0) {
+        throw new Error('This file is empty.');
+      }
+      if (file.size > RESUME_LIMITS.maxFileSize) {
+        throw new Error('File exceeds the 10 MB limit.');
+      }
+      await persistSourceBlobForResume(resumeId, file, {
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+      });
+    },
+    [persistSourceBlobForResume]
   );
 
   const handleSelectTab = useCallback((tab: NavTab) => {
@@ -1014,6 +1143,16 @@ export default function App() {
       setBannerError(null);
       const target = resumesRef.current.find((r) => r.id === id);
       const isDraft = localDrafts.some((d) => d.id === id);
+      const cleanupLocalFile = () => {
+        void deleteUploadedFile(id);
+        setAvailableFileIds((prev) => {
+          if (!prev.has(id)) return prev;
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setViewerTarget((curr) => (curr?.kind === 'resume' && curr.id === id ? null : curr));
+      };
       if (isDraft) {
         setLocalDrafts((prev) => prev.filter((d) => d.id !== id));
         setTranslationsByResume((prev) => {
@@ -1021,6 +1160,7 @@ export default function App() {
           delete next[id];
           return next;
         });
+        cleanupLocalFile();
         setSelectedResumeId(null);
         recordAudit('delete', target?.fullName || id, 'Deleted session draft');
         return;
@@ -1032,6 +1172,7 @@ export default function App() {
           delete next[id];
           return next;
         });
+        cleanupLocalFile();
         setSelectedResumeId(null);
         recordAudit('delete', target?.fullName || id, 'Deleted saved resume from library');
       } catch (err) {
@@ -1081,6 +1222,16 @@ export default function App() {
           });
           loadedTranslationsRef.current.add(`${activeUser.uid}:${newId}`);
         }
+        const moved = await moveUploadedFile(draft.id, newId);
+        if (moved) {
+          setAvailableFileIds((prev) => {
+            const next = new Set(prev);
+            next.delete(draft.id);
+            next.add(newId);
+            return next;
+          });
+          setStoredFileVersion((v) => v + 1);
+        }
         setLocalDrafts((prev) => prev.filter((d) => d.id !== draft.id));
         setSelectedResumeId(newId);
       } catch (err) {
@@ -1126,6 +1277,7 @@ export default function App() {
       dashboard: 'Dashboard',
       upload: 'Upload',
       resumes: 'Resumes',
+      downloads: 'Downloads',
       skills: 'Skills',
       model: 'Model',
       standards: 'Standards',
@@ -1322,6 +1474,7 @@ export default function App() {
               onDelete={handleDeleteResume}
               onSaveDraft={handleSaveDraft}
               onFilterBySkill={handleFilterBySkill}
+              onViewUploaded={() => handleViewResume(selectedResume.id, activeLanguage)}
               activeModelId={modelStatus?.activeReport?.modelId ?? null}
               onOpenModel={() => handleSelectTab('model')}
             />
@@ -1358,6 +1511,9 @@ export default function App() {
               onParseText={handleParseText}
               onClearCompletedQueue={handleClearCompletedQueue}
               onOpenResume={handleOpenResume}
+              onViewResume={(id) => handleViewResume(id)}
+              onViewQueueFile={handleViewQueueFile}
+              availableQueueFileIds={availableQueueFileIds}
               onViewAllResumes={() => handleSelectTab('resumes')}
               isSignedIn={Boolean(user)}
               onSignIn={handleOpenLogin}
@@ -1377,9 +1533,23 @@ export default function App() {
               initialStageFilter={stageFilterRequest}
               onClearSkillFilter={() => setSkillFilter(null)}
               onOpenResume={handleOpenResume}
+              onViewResume={(id) => handleViewResume(id)}
               onGoToUpload={() => handleSelectTab('upload')}
               isSignedIn={Boolean(user)}
               onSignIn={handleOpenLogin}
+            />
+          ) : activeTab === 'downloads' ? (
+            <DownloadsView
+              resumes={allResumes}
+              loading={loadingResumes}
+              translationsByResume={translationsByResume}
+              availableFileIds={availableFileIds}
+              auditLogs={auditLogs}
+              onViewResume={handleViewResume}
+              onEnsureTranslation={ensureResumeTranslation}
+              onAttachOriginalFile={handleAttachOriginalFile}
+              onRecordAudit={recordAudit}
+              onGoToUpload={() => handleSelectTab('upload')}
             />
           ) : activeTab === 'skills' ? (
             <SkillsIndexView
@@ -1411,6 +1581,37 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {viewerTarget && (() => {
+        if (viewerTarget.kind === 'queue') {
+          return (
+            <ResumeViewerModal
+              key={viewerTarget.file.id}
+              resume={null}
+              standaloneFile={viewerTarget.file}
+              storedFileVersion={storedFileVersion}
+              onClose={() => setViewerTarget(null)}
+              onRecordAudit={recordAudit}
+            />
+          );
+        }
+        const targetResume = allResumes.find((r) => r.id === viewerTarget.id) ?? null;
+        if (!targetResume) return null;
+        return (
+          <ResumeViewerModal
+            key={targetResume.id}
+            resume={targetResume}
+            translations={translationsByResume[targetResume.id] ?? {}}
+            storedFileVersion={storedFileVersion}
+            initialLanguage={viewerTarget.initialLanguage}
+            onClose={() => setViewerTarget(null)}
+            onEnsureTranslation={ensureResumeTranslation}
+            onAttachOriginalFile={handleAttachOriginalFile}
+            onLoadTranslations={ensureTranslationsLoaded}
+            onRecordAudit={recordAudit}
+          />
+        );
+      })()}
     </div>
   );
 }

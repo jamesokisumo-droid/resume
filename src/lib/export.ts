@@ -6,8 +6,96 @@ import {
   AUDIT_ACTION_LABELS,
   INGESTION_CHANNEL_LABELS,
 } from '../types/pipeline';
-import type { ResumeRecord, ReviewStage } from '../types/resume';
+import type {
+  DetectedLanguage,
+  ResumeRecord,
+  ResumeTranslation,
+  ReviewStage,
+  SupportedLanguage,
+} from '../types/resume';
 import { REVIEW_STAGE_LABELS } from '../types/resume';
+import { formatDateRange } from './format';
+
+export const RESUME_SECTION_LABELS: Record<
+  SupportedLanguage,
+  {
+    summary: string;
+    experience: string;
+    education: string;
+    skills: string;
+    certifications: string;
+    languages: string;
+    roleFallback: string;
+    companyFallback: string;
+    institutionFallback: string;
+  }
+> = {
+  en: {
+    summary: 'Summary',
+    experience: 'Experience',
+    education: 'Education',
+    skills: 'Skills',
+    certifications: 'Certifications',
+    languages: 'Languages',
+    roleFallback: 'Role not specified',
+    companyFallback: 'Company not specified',
+    institutionFallback: 'Institution not specified',
+  },
+  fr: {
+    summary: 'Résumé',
+    experience: 'Expérience professionnelle',
+    education: 'Formation',
+    skills: 'Compétences',
+    certifications: 'Certifications',
+    languages: 'Langues',
+    roleFallback: 'Poste non précisé',
+    companyFallback: 'Entreprise non précisée',
+    institutionFallback: 'Établissement non précisé',
+  },
+  es: {
+    summary: 'Resumen',
+    experience: 'Experiencia laboral',
+    education: 'Educación',
+    skills: 'Habilidades',
+    certifications: 'Certificaciones',
+    languages: 'Idiomas',
+    roleFallback: 'Puesto no especificado',
+    companyFallback: 'Empresa no especificada',
+    institutionFallback: 'Institución no especificada',
+  },
+};
+
+export function getSectionLabels(lang: DetectedLanguage) {
+  if (lang === 'fr' || lang === 'es' || lang === 'en') {
+    return RESUME_SECTION_LABELS[lang];
+  }
+  return RESUME_SECTION_LABELS.en;
+}
+
+export function applyTranslationToResume(
+  resume: ResumeRecord,
+  targetLanguage: DetectedLanguage,
+  translations?: Partial<Record<SupportedLanguage, ResumeTranslation>>
+): ResumeRecord {
+  if (targetLanguage === resume.contentLanguage || targetLanguage === 'other') {
+    return resume;
+  }
+  const cached = translations?.[targetLanguage];
+  if (!cached) return resume;
+  return {
+    ...resume,
+    headline: cached.headline,
+    location: cached.location,
+    summary: cached.summary,
+    skills: cached.skills,
+    skillNames: cached.skillNames,
+    experience: cached.experience,
+    education: cached.education,
+    certifications: cached.certifications,
+    spokenLanguages: cached.spokenLanguages,
+    contentLanguage: cached.language,
+  };
+}
 
 function toExportObject(resume: ResumeRecord) {
   return {
@@ -186,16 +274,20 @@ export function formatResumeForAts(resume: ResumeRecord, format: AtsExportFormat
   return JSON.stringify(mapResumeToAtsObject(resume, format), null, 2);
 }
 
-function triggerDownload(content: string, fileName: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType });
+export function downloadBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = fileName;
+  anchor.download = fileName || 'download';
+  anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function triggerDownload(content: string, fileName: string, mimeType: string) {
+  downloadBlob(new Blob([content], { type: mimeType }), fileName);
 }
 
 function safeSlug(value: string): string {
@@ -208,14 +300,204 @@ function safeSlug(value: string): string {
   );
 }
 
+function languageFileSuffix(resume: ResumeRecord, activeLanguage?: string): string {
+  if (activeLanguage && activeLanguage !== 'other') {
+    return `-${activeLanguage}`;
+  }
+  if (resume.contentLanguage && resume.contentLanguage !== 'other') {
+    return `-${resume.contentLanguage}`;
+  }
+  return '';
+}
+
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeHref(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatResumePlainText(resume: ResumeRecord): string {
+  const labels = getSectionLabels(resume.contentLanguage);
+  const lines: string[] = [];
+
+  lines.push(resume.fullName || 'Candidate');
+  if (resume.headline) lines.push(resume.headline);
+
+  const contact = [resume.location, resume.email, resume.phone].filter(Boolean);
+  if (contact.length > 0) lines.push(contact.join(' | '));
+  if (resume.links.length > 0) lines.push(resume.links.join(' | '));
+
+  if (resume.summary) {
+    lines.push('', labels.summary.toUpperCase(), '-'.repeat(labels.summary.length), resume.summary);
+  }
+
+  if (resume.experience.length > 0) {
+    lines.push('', labels.experience.toUpperCase(), '-'.repeat(labels.experience.length));
+    for (const exp of resume.experience) {
+      const dates = formatDateRange(exp.startDate, exp.endDate, exp.isCurrent);
+      const role = exp.role || labels.roleFallback;
+      const company = [exp.company || labels.companyFallback, exp.location].filter(Boolean).join(', ');
+      lines.push('', `${role} — ${company}${dates ? ` (${dates})` : ''}`);
+      for (const bullet of exp.highlights) {
+        lines.push(`  • ${bullet}`);
+      }
+    }
+  }
+
+  if (resume.education.length > 0) {
+    lines.push('', labels.education.toUpperCase(), '-'.repeat(labels.education.length));
+    for (const edu of resume.education) {
+      const detail = [edu.degree, edu.field].filter(Boolean).join(' — ');
+      const inst = edu.institution || labels.institutionFallback;
+      const date = edu.graduationDate ? ` (${edu.graduationDate})` : '';
+      lines.push(`${inst}${detail ? ` — ${detail}` : ''}${date}`);
+    }
+  }
+
+  if (resume.skills.length > 0) {
+    lines.push('', labels.skills.toUpperCase(), '-'.repeat(labels.skills.length));
+    lines.push(resume.skills.map((s) => s.name).join(', '));
+  }
+
+  if (resume.certifications.length > 0) {
+    lines.push('', labels.certifications.toUpperCase(), '-'.repeat(labels.certifications.length));
+    for (const cert of resume.certifications) {
+      lines.push(`  • ${cert}`);
+    }
+  }
+
+  if (resume.spokenLanguages.length > 0) {
+    lines.push('', labels.languages.toUpperCase(), '-'.repeat(labels.languages.length));
+    lines.push(resume.spokenLanguages.join(', '));
+  }
+
+  return lines.join('\n').trim() + '\n';
+}
+
+export function formatResumeDocumentHtml(resume: ResumeRecord): string {
+  const langAttr =
+    resume.contentLanguage === 'fr' || resume.contentLanguage === 'es' || resume.contentLanguage === 'en'
+      ? resume.contentLanguage
+      : 'en';
+  const labels = getSectionLabels(resume.contentLanguage);
+  const contact = [resume.location, resume.email, resume.phone].filter(Boolean).map(escapeHtml).join(' · ');
+  const linksHtml = resume.links
+    .map((raw) => {
+      const href = safeHref(raw);
+      if (!href) return '';
+      const text = escapeHtml(raw.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, ''));
+      return `<a href="${escapeHtml(href)}">${text}</a>`;
+    })
+    .filter(Boolean)
+    .join(' · ');
+
+  const expHtml = resume.experience
+    .map((exp) => {
+      const dates = escapeHtml(formatDateRange(exp.startDate, exp.endDate, exp.isCurrent));
+      const role = escapeHtml(exp.role || labels.roleFallback);
+      const company = escapeHtml(
+        [exp.company || labels.companyFallback, exp.location].filter(Boolean).join(' · ')
+      );
+      const bullets =
+        exp.highlights.length > 0
+          ? `<ul>${exp.highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}</ul>`
+          : '';
+      return `<article class="entry"><div class="entry-head"><div><h3>${role}</h3><p class="sub">${company}</p></div>${dates ? `<span class="date">${dates}</span>` : ''}</div>${bullets}</article>`;
+    })
+    .join('');
+
+  const eduHtml = resume.education
+    .map((edu) => {
+      const inst = escapeHtml(edu.institution || labels.institutionFallback);
+      const detail = escapeHtml([edu.degree, edu.field].filter(Boolean).join(' · '));
+      const date = edu.graduationDate ? `<span class="date">${escapeHtml(edu.graduationDate)}</span>` : '';
+      return `<div class="entry-head edu"><div><strong>${inst}</strong>${detail ? `<p class="sub">${detail}</p>` : ''}</div>${date}</div>`;
+    })
+    .join('');
+
+  const skillsHtml = escapeHtml(resume.skills.map((s) => s.name).join(' · '));
+  const certsHtml = resume.certifications.map((c) => `<li>${escapeHtml(c)}</li>`).join('');
+  const langsHtml = escapeHtml(resume.spokenLanguages.join(' · '));
+
+  return `<!doctype html>
+<html lang="${langAttr}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(resume.fullName || 'Resume')}</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #0f172a; background: #ffffff; max-width: 780px; margin: 40px auto; padding: 0 28px; line-height: 1.55; }
+  header { border-bottom: 1px solid #cbd5e1; padding-bottom: 16px; margin-bottom: 24px; }
+  h1 { font-size: 26px; margin: 0 0 4px; color: #0f2a4a; }
+  .headline { font-size: 15px; color: #475569; margin: 0 0 8px; }
+  .meta { font-size: 12.5px; color: #475569; margin: 0; }
+  .meta a { color: #0f2a4a; text-decoration: none; }
+  section { margin-bottom: 22px; }
+  h2 { font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; color: #0f2a4a; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; margin: 0 0 12px; }
+  h3 { font-size: 14.5px; margin: 0; color: #0f172a; }
+  .sub { font-size: 13px; color: #475569; margin: 2px 0 0; }
+  .entry { margin-bottom: 16px; }
+  .entry-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+  .edu { margin-bottom: 10px; }
+  .date { font-size: 12px; color: #64748b; white-space: nowrap; }
+  ul { margin: 6px 0 0 18px; padding: 0; font-size: 13.5px; color: #1e293b; }
+  li { margin-bottom: 4px; }
+  p.body { font-size: 13.5px; color: #1e293b; margin: 0; }
+  @media print { body { margin: 0; max-width: none; padding: 16px 24px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>${escapeHtml(resume.fullName || 'Candidate')}</h1>
+  ${resume.headline ? `<p class="headline">${escapeHtml(resume.headline)}</p>` : ''}
+  ${contact ? `<p class="meta">${contact}</p>` : ''}
+  ${linksHtml ? `<p class="meta">${linksHtml}</p>` : ''}
+</header>
+${resume.summary ? `<section><h2>${escapeHtml(labels.summary)}</h2><p class="body">${escapeHtml(resume.summary)}</p></section>` : ''}
+${expHtml ? `<section><h2>${escapeHtml(labels.experience)}</h2>${expHtml}</section>` : ''}
+${eduHtml ? `<section><h2>${escapeHtml(labels.education)}</h2>${eduHtml}</section>` : ''}
+${skillsHtml ? `<section><h2>${escapeHtml(labels.skills)}</h2><p class="body">${skillsHtml}</p></section>` : ''}
+${certsHtml ? `<section><h2>${escapeHtml(labels.certifications)}</h2><ul>${certsHtml}</ul></section>` : ''}
+${langsHtml ? `<section><h2>${escapeHtml(labels.languages)}</h2><p class="body">${langsHtml}</p></section>` : ''}
+</body>
+</html>`;
+}
+
+export function downloadResumeText(resume: ResumeRecord, activeLanguage?: string) {
+  triggerDownload(
+    formatResumePlainText(resume),
+    `${safeSlug(resume.fullName)}${languageFileSuffix(resume, activeLanguage)}.txt`,
+    'text/plain;charset=utf-8'
+  );
+}
+
+export function downloadResumeHtml(resume: ResumeRecord, activeLanguage?: string) {
+  triggerDownload(
+    formatResumeDocumentHtml(resume),
+    `${safeSlug(resume.fullName)}${languageFileSuffix(resume, activeLanguage)}.html`,
+    'text/html;charset=utf-8'
+  );
+}
+
 export function downloadResumeJson(resume: ResumeRecord, activeLanguage?: string) {
-  const langSuffix =
-    activeLanguage && activeLanguage !== 'other' && activeLanguage !== resume.sourceLanguage
-      ? `-${activeLanguage}`
-      : '';
   triggerDownload(
     formatResumeJson(resume),
-    `${safeSlug(resume.fullName)}${langSuffix}-parsed.json`,
+    `${safeSlug(resume.fullName)}${languageFileSuffix(resume, activeLanguage)}-parsed.json`,
     'application/json;charset=utf-8'
   );
 }
